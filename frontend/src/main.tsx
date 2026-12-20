@@ -31,7 +31,7 @@ import {
 import "@fontsource-variable/inter";
 import "./style.css";
 import { api, B, Modal, type Obj } from "./ui";
-import Access, { Brand } from "./Access";
+import Access, { Brand, FullName } from "./Access";
 import { Explorer, Dashboard, ActivityList, labelFor } from "./Workspace";
 import Imports from "./Imports";
 import Configure from "./Configure";
@@ -345,7 +345,9 @@ function Shell({
           <Grid2x2 />
         </button>
         <Brand />
-        <span className="product">Engineering workspace</span>
+        <span className="product">
+          <FullName />
+        </span>
         <button
           className="search"
           onClick={() => {

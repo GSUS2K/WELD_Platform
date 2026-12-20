@@ -11,6 +11,10 @@ it("signs in to a local account without triggering setup", async () => {
   const fetcher = vi.fn(async () => ({ ok: true, json: async () => null }));
   vi.stubGlobal("fetch", fetcher);
   render(<Access me={{}} run={(fn) => fn()} busy={false} />);
+  expect(screen.getByRole("heading").textContent).toBe("Sign in to WELD");
+  expect(document.querySelector(".fullName")?.textContent).toBe(
+    "Weld Evaluation, Logging & Documentation",
+  );
   expect(screen.queryByText(/synthetic training/i)).toBeNull();
   fireEvent.change(screen.getByPlaceholderText("Enter username"), {
     target: { value: "fixture" },

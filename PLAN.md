@@ -1,4 +1,6 @@
-# WeldAuto implementation plan
+# WELD implementation plan
+
+Weld Evaluation, Logging & Documentation
 1. Establish a private modular monolith. frontend/src contains independent React views, an API client and shared controls. Vite proxies /api in development. backend contains FastAPI routes, SQLAlchemy persistence, workbook processing, rules and tests. Docker Compose runs PostgreSQL and the API with a built SPA. A local SQLite fallback supports laptop evaluation.
 2. Deliver the vertical workflow first. Configure package fields and identity, stage historical or weekly workbooks, compare against current rows, review exceptions, commit selected changes atomically and export selected snapshots. Overall Master is the permanent register. Weld Records is a scoped view of that register.
 3. Extend processing after receiving engineering definitions. Confirm identifier normalization, completion evidence, material relationships, shared rules and exact EIDA schema with representative workbooks. Then qualify with larger files, concurrency, backup recovery and company identity.

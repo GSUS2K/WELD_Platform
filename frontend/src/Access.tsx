@@ -9,6 +9,15 @@ import {
 } from "lucide-react";
 import { api, B, type Obj } from "./ui";
 
+export function FullName() {
+  return (
+    <span className="fullName">
+      <strong>W</strong>eld <strong>E</strong>valuation, <strong>L</strong>
+      ogging &amp; <strong>D</strong>ocumentation
+    </span>
+  );
+}
+
 export function Brand() {
   return (
     <div className="brand">
@@ -16,7 +25,7 @@ export function Brand() {
         <path d="M1 4h8l8 20-4 9zM13 4h8l4 10-4 10z" fill="currentColor" />
         <path d="M30 4h9L27 33h-9z" fill="#30d6c1" />
       </svg>
-      WeldAuto
+      WELD
     </div>
   );
 }
@@ -172,8 +181,10 @@ export default function Access({ me, busy, run, msg }: Obj) {
           }}
         >
           <Brand />
-          <div className="eyebrow">ENGINEERING WORKSPACE</div>
-          <h1>{me.setup ? "Create administrator" : "Sign in to WeldAuto"}</h1>
+          <div className="eyebrow">
+            <FullName />
+          </div>
+          <h1>{me.setup ? "Create administrator" : "Sign in to WELD"}</h1>
           <p>
             {me.setup
               ? "Set up the first account for this computer."

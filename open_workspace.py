@@ -1,5 +1,6 @@
 """Launch the local browser only when the workspace is reachable."""
 import os
+import re
 from pathlib import Path
 import sys
 import threading
@@ -13,13 +14,13 @@ URL = "http://127.0.0.1:8080/"
 def ready():
     try:
         with urllib.request.urlopen(URL, timeout=1) as response:
-            return b"<title>WeldAuto" in response.read(4096)
+            return re.search(rb"<title>\s*WELD\b", response.read(4096)) is not None
     except OSError:
         return False
 
 
 def launch_browser():
-    print(f"WeldAuto is ready. If no browser opens, visit {URL}", flush=True)
+    print(f"WELD is ready. If no browser opens, visit {URL}", flush=True)
     try:
         if webbrowser.open(URL):
             return

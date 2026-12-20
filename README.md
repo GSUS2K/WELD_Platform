@@ -1,10 +1,12 @@
-# WeldAuto
+# WELD
+
+**W**eld **E**valuation, **L**ogging & **D**ocumentation
 
 Private engineering register foundation. See [architecture and roadmap](PLAN.md). The application has no EIDA network client. Fonts, scripts, data and processing stay local at runtime.
 
 ## Start on Windows
 
-Double-click **Start-WeldAuto.cmd** and open [WeldAuto](http://127.0.0.1:8080). Keep the window open. Stop it with Ctrl+C before restarting. Python 3.14 and Node.js 24+ with npm must be on PATH. The first installation downloads packages. The launcher builds the UI, runs Alembic and binds only to IPv4 loopback. If requirements change, reinstall them in .venv and run npm ci in frontend.
+Double-click **Start-WELD.cmd** and open [WELD](http://127.0.0.1:8080). Keep the window open. Stop it with Ctrl+C before restarting. Python 3.14 and Node.js 24+ with npm must be on PATH. The first installation downloads packages. The launcher builds the UI, runs Alembic and binds only to IPv4 loopback. If requirements change, reinstall them in .venv and run npm ci in frontend.
 
 Create the first administrator locally with a password of 12 or more characters. No default credentials. On a shared computer, complete setup before leaving the server running. Select synthetic training data only for a training workspace. It adds a labelled synthetic project, 206 welds and 24 material records. Otherwise the two initial packages have no engineering schema or conditions.
 

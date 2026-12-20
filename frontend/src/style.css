@@ -329,8 +329,8 @@ summary {
 }
 .brand {
   font-size: 21px;
-  font-weight: 660;
-  letter-spacing: -0.9px;
+  font-weight: 740;
+  letter-spacing: 0.04em;
 }
 .brand svg {
   width: 33px;
@@ -399,11 +399,17 @@ summary {
 .accessForm .brand {
   display: none;
 }
+.fullName strong {
+  font-weight: 800;
+}
+.product strong {
+  color: #fff;
+}
 .eyebrow {
-  font-size: 11px;
-  font-weight: 680;
+  font-size: 14px;
+  font-weight: 450;
   color: var(--accent);
-  letter-spacing: 2px;
+  letter-spacing: 0;
   margin-bottom: 13px;
 }
 .accessForm h1 {
