@@ -46,6 +46,21 @@ export function Modal({
     </dialog>
   );
 }
+export function useUnsaved(active: boolean) {
+  useEffect(() => {
+    if (!active) return;
+    function warn(e: BeforeUnloadEvent) {
+      e.preventDefault();
+      e.returnValue = true;
+    }
+    document.body.dataset.unsaved = "true";
+    window.addEventListener("beforeunload", warn);
+    return () => {
+      delete document.body.dataset.unsaved;
+      window.removeEventListener("beforeunload", warn);
+    };
+  }, [active]);
+}
 export const date = (v: string) => new Date(v).toLocaleString();
 export function badge(s: string) {
   return (

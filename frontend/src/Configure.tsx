@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { api, B, Options, date, type Obj } from "./ui";
+import { useUnsaved, api, B, Options, date, type Obj } from "./ui";
 export default function Configure({ p, page, run, db, K, J, events }: Obj) {
   const [cfg, G] = useState<Obj>(p?.config || {}),
     [kind, Kd] = useState("weld"),
@@ -9,6 +9,10 @@ export default function Configure({ p, page, run, db, K, J, events }: Obj) {
     [op, P] = useState("=="),
     [value, V] = useState(""),
     [project, U] = useState(p?.project || 0);
+  useUnsaved(
+    [6, 7, 8].includes(page) &&
+      JSON.stringify(cfg) !== JSON.stringify(p?.config),
+  );
   const save = (c = cfg) =>
     run(() => api("config/" + p.id + "?version=" + p.version, c));
   const fields = cfg.weld?.map((c) => c.name) || [];

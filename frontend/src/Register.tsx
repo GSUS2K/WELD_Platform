@@ -1,3 +1,5 @@
+import { Inspector } from "./Workspace";
+import { BookmarkPlus, PanelRight } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AgGridReact } from "ag-grid-react";
 import {
@@ -5,16 +7,18 @@ import {
   ModuleRegistry,
   themeQuartz,
 } from "ag-grid-community";
+import { Columns3, Download, Undo, Redo } from "lucide-react";
 import {
-  Columns3,
-  Download,
-  Save,
-  MessageSquare,
-  Copy,
-  Undo,
-  Redo,
-} from "lucide-react";
-import { api, B, Modal, Options, badge, date, download, type Obj } from "./ui";
+  useUnsaved,
+  api,
+  B,
+  Modal,
+  Options,
+  badge,
+  date,
+  download,
+  type Obj,
+} from "./ui";
 ModuleRegistry.registerModules([AllCommunityModule]);
 const theme = themeQuartz.withParams({
   fontFamily: "Inter Variable",
@@ -40,6 +44,15 @@ export default function Register({
   scoped,
   busy,
   error,
+  focusId,
+  restoreState,
+  readView,
+  project,
+  pkg,
+  visit,
+  saveSearch,
+  bookmarks,
+  star,
 }: Obj) {
   const grid = useRef<any>(null);
   const anchor = useRef<any>(null),
@@ -82,7 +95,7 @@ export default function Register({
     [modal, M] = useState(""),
     [detail, T] = useState<any>(),
     [status, U] = useState("Draft"),
-    [filter, F] = useState(""),
+    [filter, F] = useState(restoreState?.status || ""),
     [note, N] = useState(""),
     [field, A] = useState(""),
     [find, I] = useState(""),
@@ -93,9 +106,30 @@ export default function Register({
     [undo, W] = useState<Obj[]>([]),
     [redo, Y] = useState<Obj[]>([]);
   const kind = page === 5 ? "material" : "weld";
+  const [facet, setFacet] = useState(restoreState?.facet || "");
+  function include(r) {
+    const errors = r.issues.some((issue) => issue[0] === "Error");
+    switch (facet) {
+      case "Completed":
+        return r.complete === true;
+      case "Pending completion":
+        return r.complete === false;
+      case "Requires revision":
+        return r.status === facet;
+      case "Approved & clear":
+        return r.status === "Approved" && !errors;
+      case "Needs correction":
+        return errors;
+      case "Multiple material candidates":
+        return r.candidates?.length > 1 && !r.choice;
+      default:
+        return true;
+    }
+  }
   const list = rows.filter(
     (x) =>
       x.kind === kind &&
+      include(x) &&
       (page !== 9 || x.issues.length) &&
       (page !== 10 || x.status === "Approved") &&
       (!filter || filter === x.status),
@@ -122,7 +156,7 @@ export default function Register({
     );
   const data = useMemo(
     () => list.map((r) => ({ ...r, data: { ...r.data, ...edits[r.id] } })),
-    [rows, filter, edits],
+    [rows, filter, edits, facet],
   );
   function stage(next) {
     if (
@@ -204,7 +238,13 @@ export default function Register({
         pinned: "left",
         field: "revision",
         cellRenderer: ({ data: r }) => (
-          <button className="link" onClick={() => T(r)}>
+          <button
+            className="link"
+            onClick={() => {
+              T(r);
+              visit(r.id);
+            }}
+          >
             r{r.revision} ↗
           </button>
         ),
@@ -268,212 +308,295 @@ export default function Register({
           .filter((c) => c.export)
           .map((c) => [c.name, c.name]);
   const changes = Object.keys(edits).length;
+  const [inspected, inspect] = useState<number>(focusId || 0);
+  const currentRow = data.find((r) => r.id === inspected);
+  const [shown, count] = useState<number>(data.length);
+  function showRow(r) {
+    if (r) {
+      inspect(r.id);
+      visit(r.id);
+    }
+  }
+
+  useUnsaved(changes > 0);
   useEffect(() => {
-    if (!changes) return;
-    const warn = (e: BeforeUnloadEvent) => {
-      e.preventDefault();
-      e.returnValue = true;
-    };
-    document.body.dataset.unsaved = "true";
-    window.addEventListener("beforeunload", warn);
+    readView.current = () => ({
+      project,
+      pkg,
+      inspected,
+      filters: grid.current?.api?.getFilterModel(),
+      status: filter,
+      facet,
+      columns: grid.current?.api?.getColumnState(),
+    });
     return () => {
-      delete document.body.dataset.unsaved;
-      window.removeEventListener("beforeunload", warn);
+      readView.current = null;
     };
-  }, [changes]);
+  }, [project, pkg, inspected, filter, facet]);
   return (
     <>
-      <article className="gridbox" data-ag-theme-mode={dark ? "dark" : "light"}>
-        <div className="row toolbar flex-wrap">
-          {kind === "material" && editable && (
-            <B
-              disabled={!!changes || !p.config.material.length}
-              onClick={() => M("Add material")}
-            >
-              Add material
+      <div className={"registerLayout " + (currentRow ? "split" : "")}>
+        <article
+          className="gridbox"
+          data-ag-theme-mode={dark ? "dark" : "light"}
+        >
+          <div className="row toolbar flex-wrap">
+            {facet && facet !== "Total welds" && (
+              <button
+                className="badge teal"
+                title="Clear dashboard filter"
+                onClick={() => setFacet("")}
+              >
+                {facet} ×
+              </button>
+            )}
+            {kind === "material" && editable && (
+              <B
+                disabled={!!changes || !p.config.material.length}
+                onClick={() => M("Add material")}
+              >
+                Add material
+              </B>
+            )}
+            {kind === "weld" && (
+              <select
+                aria-label="Filter status"
+                value={filter}
+                onChange={(e) => {
+                  F(e.target.value);
+                  S([]);
+                }}
+              >
+                <option value="">All statuses</option>
+                <Options items={me.statuses} />
+              </select>
+            )}
+            <B variant="outline" onClick={() => M("Columns")}>
+              <Columns3 />
+              Columns
             </B>
-          )}
-          {kind === "weld" && (
-            <select
-              aria-label="Filter status"
-              value={filter}
-              onChange={(e) => {
-                F(e.target.value);
-                S([]);
-              }}
-            >
-              <option value="">All statuses</option>
-              <Options items={me.statuses} />
-            </select>
-          )}
-          <B variant="outline" onClick={() => M("Columns")}>
-            <Columns3 />
-            Columns
-          </B>
-          {editable && (
-            <>
-              <B
-                variant="outline"
-                disabled={!selected.length}
-                onClick={() => M("Replace")}
-              >
-                Replace
-              </B>
-              <B
-                variant="outline"
-                disabled={!selected.length}
-                onClick={() => multi("fill")}
-              >
-                Fill down
-              </B>
-              <B
-                variant="ghost"
-                title="Undo"
-                disabled={!undo.length}
-                onClick={() => {
-                  Y([...redo, edits]);
-                  V(undo.at(-1)!);
-                  W(undo.slice(0, -1));
-                }}
-              >
-                <Undo />
-              </B>
-              <B
-                variant="ghost"
-                title="Redo"
-                disabled={!redo.length}
-                onClick={() => {
-                  W([...undo, edits]);
-                  V(redo.at(-1)!);
-                  Y(redo.slice(0, -1));
-                }}
-              >
-                <Redo />
-              </B>
-            </>
-          )}
-          <div className="grow" />
-          {changes > 0 ? (
-            <B onClick={() => M("Changes")}>Review edits ({changes})</B>
-          ) : (
-            <>
-              {kind === "weld" && me.permissions.includes("approve") && (
+            {editable && (
+              <>
                 <B
                   variant="outline"
                   disabled={!selected.length}
-                  onClick={() => M("Update status")}
+                  onClick={() => M("Replace")}
                 >
-                  Update status
+                  Replace
                 </B>
-              )}
-              {me.permissions.includes("export") && (
                 <B
+                  variant="outline"
                   disabled={!selected.length}
+                  onClick={() => multi("fill")}
+                >
+                  Fill down
+                </B>
+                <B
+                  variant="ghost"
+                  title="Undo"
+                  disabled={!undo.length}
                   onClick={() => {
-                    G(kind === "material" ? "material" : "master");
-                    H(kind === "material" ? "Materials" : "Overall Master");
-                    M("Export preview");
+                    Y([...redo, edits]);
+                    V(undo.at(-1)!);
+                    W(undo.slice(0, -1));
                   }}
                 >
-                  <Download />
-                  Export
+                  <Undo />
                 </B>
-              )}
-            </>
-          )}
-        </div>
-        <div
-          style={{ height: "max(380px,calc(100vh - 300px))" }}
-          onCopy={copyCells}
-          onPaste={(e) => {
-            const api = grid.current.api,
-              focus = api.getFocusedCell();
-            if (!focus || e.target instanceof HTMLInputElement) return;
-            e.preventDefault();
-            try {
-              const next = { ...edits },
-                cols = api.getAllDisplayedColumns(),
-                start = cols.indexOf(focus.column);
-              e.clipboardData
-                .getData("text/plain")
-                .replace(/\r/g, "")
-                .replace(/\n$/, "")
-                .split("\n")
-                .forEach((line, i) =>
-                  line.split("\t").forEach((v, j) => {
-                    const r = api.getDisplayedRowAtIndex(
-                        i + focus.rowIndex,
-                      )?.data,
-                      col = cols[start + j]?.getColId();
-                    if (!r || !col?.startsWith("d:"))
-                      throw Error("Paste exceeds editable range");
-                    change(next, r, col.slice(2), v);
-                  }),
-                );
-              stage(next);
-            } catch (err) {
-              E(String(err));
-            }
-          }}
-        >
-          <AgGridReact
-            ref={grid}
-            theme={theme}
-            rowHeight={compact ? 31 : 43}
-            headerHeight={39}
-            rowData={data}
-            getRowId={(x) => String(x.data.id)}
-            columnDefs={defs}
-            onCellClicked={selectCells}
-            onFilterChanged={() => {
-              range.current = null;
-              grid.current?.api?.deselectAll();
-            }}
-            defaultColDef={{
-              cellClassRules: {
-                "range-cell": (e) => {
-                  if (!range.current) return false;
-                  const [a, b, c, d] = range.current,
-                    i = e.api.getAllDisplayedColumns().indexOf(e.column!);
-                  return (
-                    e.node.rowIndex! >= a &&
-                    e.node.rowIndex! <= b &&
-                    i >= c &&
-                    i <= d
+                <B
+                  variant="ghost"
+                  title="Redo"
+                  disabled={!redo.length}
+                  onClick={() => {
+                    W([...undo, edits]);
+                    V(redo.at(-1)!);
+                    Y(redo.slice(0, -1));
+                  }}
+                >
+                  <Redo />
+                </B>
+              </>
+            )}
+            <B
+              variant="ghost"
+              title="Save search"
+              aria-label="Save search"
+              onClick={() =>
+                saveSearch(grid.current.api.getFilterModel(), filter, facet)
+              }
+            >
+              <BookmarkPlus />
+            </B>
+            <B
+              variant="ghost"
+              title="Details"
+              aria-label="Details"
+              disabled={!data.length}
+              onClick={() =>
+                currentRow
+                  ? inspect(0)
+                  : showRow(
+                      selected[0] ||
+                        grid.current.api.getDisplayedRowAtIndex(0)?.data,
+                    )
+              }
+            >
+              <PanelRight />
+            </B>
+            <div className="grow" />
+            {changes > 0 ? (
+              <B onClick={() => M("Changes")}>Review edits ({changes})</B>
+            ) : (
+              <>
+                {kind === "weld" && me.permissions.includes("approve") && (
+                  <B
+                    variant="outline"
+                    disabled={!selected.length}
+                    onClick={() => M("Update status")}
+                  >
+                    Update status
+                  </B>
+                )}
+                {me.permissions.includes("export") && (
+                  <B
+                    disabled={!selected.length}
+                    onClick={() => {
+                      G(kind === "material" ? "material" : "master");
+                      H(kind === "material" ? "Materials" : "Overall Master");
+                      M("Export preview");
+                    }}
+                  >
+                    <Download />
+                    Export
+                  </B>
+                )}
+              </>
+            )}
+          </div>
+          <div
+            className="dataArea"
+            onCopy={copyCells}
+            onPaste={(e) => {
+              const api = grid.current.api,
+                focus = api.getFocusedCell();
+              if (!focus || e.target instanceof HTMLInputElement) return;
+              e.preventDefault();
+              try {
+                const next = { ...edits },
+                  cols = api.getAllDisplayedColumns(),
+                  start = cols.indexOf(focus.column);
+                e.clipboardData
+                  .getData("text/plain")
+                  .replace(/\r/g, "")
+                  .replace(/\n$/, "")
+                  .split("\n")
+                  .forEach((line, i) =>
+                    line.split("\t").forEach((v, j) => {
+                      const r = api.getDisplayedRowAtIndex(
+                          i + focus.rowIndex,
+                        )?.data,
+                        col = cols[start + j]?.getColId();
+                      if (!r || !col?.startsWith("d:"))
+                        throw Error("Paste exceeds editable range");
+                      change(next, r, col.slice(2), v);
+                    }),
                   );
+                stage(next);
+              } catch (err) {
+                E(String(err));
+              }
+            }}
+          >
+            <AgGridReact
+              ref={grid}
+              theme={theme}
+              rowHeight={compact ? 31 : 43}
+              headerHeight={39}
+              rowData={data}
+              getRowId={(x) => String(x.data.id)}
+              columnDefs={defs}
+              onCellClicked={(e: any) => {
+                selectCells(e);
+                if (
+                  !e.event?.shiftKey &&
+                  e.column.getColId() !== "revision" &&
+                  e.column.getColId() !== "ag-Grid-SelectionColumn"
+                )
+                  showRow(e.data);
+              }}
+              onModelUpdated={(e) => count(e.api.getDisplayedRowCount())}
+              onFirstDataRendered={(e) => {
+                if (restoreState?.filters)
+                  e.api.setFilterModel(restoreState.filters);
+                if (focusId) {
+                  const node = e.api.getRowNode(String(focusId));
+                  if (node) e.api.ensureNodeVisible(node, "middle");
+                }
+              }}
+              rowClassRules={{ inspected: (e) => e.data?.id === inspected }}
+              onFilterChanged={() => {
+                range.current = null;
+                anchor.current = null;
+                grid.current?.api?.deselectAll();
+              }}
+              defaultColDef={{
+                cellClassRules: {
+                  "range-cell": (e) => {
+                    if (!range.current) return false;
+                    const [a, b, c, d] = range.current,
+                      i = e.api.getAllDisplayedColumns().indexOf(e.column!);
+                    return (
+                      e.node.rowIndex! >= a &&
+                      e.node.rowIndex! <= b &&
+                      i >= c &&
+                      i <= d
+                    );
+                  },
                 },
-              },
-              sortable: true,
-              filter: true,
-              resizable: true,
-              width: 158,
-            }}
-            quickFilterText={q}
-            rowSelection={{ mode: "multiRow", selectAll: "filtered" }}
-            onSelectionChanged={(e) => S(e.api.getSelectedRows())}
-            readOnlyEdit
-            onCellEditRequest={(e) => {
-              const next = { ...edits };
-              change(next, e.data, e.column.getColId().slice(2), e.newValue);
-              stage(next);
-            }}
-            onGridReady={(e) => {
-              if (localStorage[key])
-                e.api.applyColumnState({
-                  state: JSON.parse(localStorage[key]),
-                  applyOrder: true,
-                });
-            }}
+                sortable: true,
+                filter: true,
+                resizable: true,
+                width: 158,
+              }}
+              quickFilterText={q}
+              rowSelection={{ mode: "multiRow", selectAll: "filtered" }}
+              onSelectionChanged={(e) => S(e.api.getSelectedRows())}
+              readOnlyEdit
+              onCellEditRequest={(e) => {
+                const next = { ...edits };
+                change(next, e.data, e.column.getColId().slice(2), e.newValue);
+                stage(next);
+              }}
+              onGridReady={(e) => {
+                if (restoreState?.columns || localStorage[key])
+                  e.api.applyColumnState({
+                    state:
+                      restoreState?.columns || JSON.parse(localStorage[key]),
+                    applyOrder: true,
+                  });
+              }}
+            />
+          </div>
+          <div className="row toolbar">
+            <b>
+              {shown} {shown === 1 ? "record" : "records"}
+            </b>{" "}
+            · {selected.length} selected{" "}
+            <p className="ml-auto">
+              Shift-click for range / Ctrl+C to copy · Blue calculated · Amber
+              unsaved
+            </p>
+          </div>
+        </article>
+        {currentRow && (
+          <Inspector
+            {...{ db, events, star, bookmarks }}
+            r={currentRow}
+            close={() => inspect(0)}
+            open={() => T(currentRow)}
           />
-        </div>
-        <div className="row toolbar">
-          <b>{list.length} records</b> · {selected.length} selected{" "}
-          <p className="ml-auto">
-            Shift-click for range / Ctrl+C to copy · Blue calculated · Amber
-            unsaved
-          </p>
-        </div>
-      </article>
+        )}
+      </div>
       {page === 10 && (
         <article className="mt-4">
           <h2>Export history</h2>

@@ -10,6 +10,26 @@ Create the first administrator locally with a password of 12 or more characters.
 
 By default the launcher uses backend/weldauto.db (SQLite). Set DATABASE_URL to a PostgreSQL SQLAlchemy URL before starting to use an existing server. Changing the database connection does not transfer records. Use a local disk, restrict filesystem access to trusted users and protect the database, backups and workbooks as confidential files. Do not run SQLite on a network share.
 
+## Navigate the engineering workspace
+
+Open **All applications** in the upper left for the labelled module list. The left rail opens each application in a work tab. Switch between tabs to return to your register filters, column arrangement and inspected record within the same project and package. Close a tab to clear its temporary view. The Explorer tree and the selectors above the work area share the same scope.
+
+| Action | Control |
+| --- | --- |
+| Find a weld or material across accessible packages | Ctrl+K, then select a result |
+| Expand or collapse Explorer | Ctrl+B |
+| Filter the current register | Filter this view, column filters or status selector |
+| Save the current search | Bookmark icon in the register toolbar |
+| Inspect the record without leaving the table | Click a data cell or open Details |
+| Pin the current record | Star in Details |
+| Review workbook changes | Dashboard → Import reviews → workbook |
+| Inspect changes and calculations | Details → History or Checks |
+| Set theme, change density or sign out | Initials in the upper right |
+
+Favorites, recent record IDs, saved searches and layouts use local browser storage. Only use a trusted browser profile. Saved search terms and filter values can include confidential information. Signing out does not erase those preferences. Tabs are temporary and do not save draft edits.
+
+The work queue combines pending imports, revisions and blocking errors. Select a row to open its record or import. The comparison filter changes which rows you see. The final approval still acts on the whole batch and rejects every unselected row, including hidden ones.
+
 ## Walk through a weekly cycle
 
 1. Choose a project and package. On package-specific screens the first available package is selected if you came from an all-package view. Check the name above the work area. Create more projects or duplicate a package in Projects & Packages.

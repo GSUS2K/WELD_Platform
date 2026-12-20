@@ -1,6 +1,14 @@
-import { useState } from "react";
-import { B, api, Options, download, badge, type Obj } from "./ui";
-export default function Imports({ p, me, db, run, busy, go }: Obj) {
+import { useEffect, useState } from "react";
+import { useUnsaved, B, api, Options, download, badge, type Obj } from "./ui";
+export default function Imports({
+  p,
+  me,
+  db,
+  run,
+  busy,
+  go,
+  restoreState,
+}: Obj) {
   const [file, F] = useState<File>(),
     [sheet, S] = useState(""),
     [sheets, L] = useState<string[]>([]),
@@ -13,7 +21,28 @@ export default function Imports({ p, me, db, run, busy, go }: Obj) {
     [historical, D] = useState(""),
     [batch, R] = useState<Obj>(),
     [selected, C] = useState<number[]>([]);
+  useUnsaved(batch ? selected.length > 0 : Boolean(view));
   const cfg = p.config;
+  const [result, filterResult] = useState("All rows");
+  useEffect(() => {
+    if (
+      restoreState?.batch &&
+      db.batches.some((b) => b.id === restoreState.batch && !b.closed)
+    )
+      run(async () => R(await api("batch/" + restoreState.batch)), false);
+  }, []);
+  const visibleRows =
+    batch?.rows.filter(
+      (row) =>
+        result === "All rows" ||
+        (result === "Blocked"
+          ? row.error
+          : result === "Newly completed"
+            ? row.newlyComplete
+            : !row.error && row.action === result),
+    ) || [];
+  const current = db.batches.find((b) => b.id === batch?.id);
+
   function upload(step: number, f = file) {
     run(async () => {
       if (!f) throw Error("Choose a workbook");
@@ -242,11 +271,47 @@ export default function Imports({ p, me, db, run, busy, go }: Obj) {
           </>
         ) : (
           <>
-            <div className="row">
-              <B variant="outline" onClick={() => R(undefined)}>
+            <div className="row between">
+              <h2>
+                {current?.name} · {current?.settings.sheet}
+              </h2>
+              <span className="badge blue">Batch #{batch.id}</span>
+            </div>
+            <div className="row flex-wrap">
+              <B
+                variant="outline"
+                onClick={() => {
+                  if (
+                    selected.length &&
+                    !confirm("Discard these review selections?")
+                  )
+                    return;
+                  C([]);
+                  R(undefined);
+                  filterResult("All rows");
+                }}
+              >
                 Back to imports
               </B>
-              <b>{batch.rows.length} rows</b>
+              <b>
+                {visibleRows.length} / {batch.rows.length} rows
+              </b>
+              <select
+                aria-label="Review filter"
+                value={result}
+                onChange={(e) => filterResult(e.target.value)}
+              >
+                <Options
+                  items={[
+                    "All rows",
+                    "New",
+                    "Changed",
+                    "Review resubmission",
+                    "Newly completed",
+                    "Blocked",
+                  ]}
+                />
+              </select>
               <B
                 variant="outline"
                 onClick={() =>
@@ -263,18 +328,22 @@ export default function Imports({ p, me, db, run, busy, go }: Obj) {
                 Clear
               </B>
             </div>
+            <p>
+              Approval applies to the whole batch, including hidden rows. Amber
+              values changed. {selected.length} selected.
+            </p>
             <div className="overflow-auto max-h-96">
               <table>
                 <thead>
                   <tr>
                     <th>Approve</th>
                     <th>Result</th>
-                    <th>Previous → Proposed</th>
+                    <th>Field comparison</th>
                     <th>Checks</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {batch.rows.map((x) => (
+                  {visibleRows.map((x) => (
                     <tr key={x.line}>
                       <td>
                         <input
@@ -297,17 +366,25 @@ export default function Imports({ p, me, db, run, busy, go }: Obj) {
                       </td>
                       <td>
                         {Object.keys(x.after).map((k) => (
-                          <div
-                            key={k}
-                            className={
-                              x.before[k] === x.after[k] ? "muted" : ""
-                            }
-                          >
-                            {k} · {x.before[k] ?? "—"} →{" "}
-                            {x.after[k] || "(blank)"}
+                          <div className="compare" key={k}>
+                            <span>{k}</span>
+                            <span>{x.before[k] ?? "—"}</span>
+                            <span>→</span>
+                            <b
+                              className={
+                                x.before[k] !== x.after[k] ? "changed" : ""
+                              }
+                            >
+                              {x.after[k] || "(blank)"}
+                            </b>
                           </div>
                         ))}
-                        {x.previous || "—"} → {x.status}
+                        <div className="compare">
+                          <span>Status</span>
+                          <span>{x.previous || "—"}</span>
+                          <span>→</span>
+                          {badge(x.status)}
+                        </div>
                       </td>
                       <td>
                         {x.issues.map(([l, m], i) => (
@@ -358,7 +435,15 @@ export default function Imports({ p, me, db, run, busy, go }: Obj) {
                 className="link"
                 onClick={() =>
                   run(async () => {
+                    if (
+                      document.body.dataset.unsaved &&
+                      !confirm(
+                        "Discard pending selections and open another batch?",
+                      )
+                    )
+                      return;
                     R(await api("batch/" + b.id));
+                    filterResult("All rows");
                     C([]);
                   }, false)
                 }
