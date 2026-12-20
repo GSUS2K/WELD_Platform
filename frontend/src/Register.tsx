@@ -1,0 +1,790 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import { AgGridReact } from "ag-grid-react";
+import {
+  AllCommunityModule,
+  ModuleRegistry,
+  themeQuartz,
+} from "ag-grid-community";
+import {
+  Columns3,
+  Download,
+  Save,
+  MessageSquare,
+  Copy,
+  Undo,
+  Redo,
+} from "lucide-react";
+import { api, B, Modal, Options, badge, date, download, type Obj } from "./ui";
+ModuleRegistry.registerModules([AllCommunityModule]);
+const theme = themeQuartz.withParams({
+  fontFamily: "Inter Variable",
+  fontSize: 13,
+  headerFontSize: 12,
+  headerFontWeight: 600,
+  wrapperBorderRadius: 0,
+  wrapperBorder: false,
+});
+export default function Register({
+  p,
+  db,
+  me,
+  rows,
+  page,
+  events,
+  q,
+  run,
+  compact,
+  dark,
+  go,
+  E,
+  scoped,
+  busy,
+  error,
+}: Obj) {
+  const grid = useRef<any>(null);
+  const anchor = useRef<any>(null),
+    range = useRef<any>(null);
+  function selectCells(e) {
+    const api = e.api,
+      cols = api.getAllDisplayedColumns(),
+      index = cols.indexOf(e.column);
+    if (!e.event?.shiftKey || !anchor.current)
+      anchor.current = [e.rowIndex, index];
+    const [row, col] = anchor.current;
+    range.current = [
+      Math.min(row, e.rowIndex),
+      Math.max(row, e.rowIndex),
+      Math.min(col, index),
+      Math.max(col, index),
+    ];
+    api.refreshCells({ force: true });
+  }
+  function copyCells(e) {
+    if (e.target instanceof HTMLInputElement || !range.current) return;
+    const [start, end, left, right] = range.current,
+      api = grid.current.api,
+      cols = api.getAllDisplayedColumns().slice(left, right + 1),
+      lines: string[] = [];
+    for (let i = start; i <= end; i++) {
+      const rowNode = api.getDisplayedRowAtIndex(i);
+      if (rowNode)
+        lines.push(
+          cols
+            .map((colKey) => api.getCellValue({ rowNode, colKey }) ?? "")
+            .join("\t"),
+        );
+    }
+    e.preventDefault();
+    e.clipboardData.setData("text/plain", lines.join("\n"));
+  }
+
+  const [selected, S] = useState<any[]>([]),
+    [modal, M] = useState(""),
+    [detail, T] = useState<any>(),
+    [status, U] = useState("Draft"),
+    [filter, F] = useState(""),
+    [note, N] = useState(""),
+    [field, A] = useState(""),
+    [find, I] = useState(""),
+    [replace, R] = useState(""),
+    [edits, V] = useState<Obj>({}),
+    [format, G] = useState("master"),
+    [file, H] = useState("Overall Master"),
+    [undo, W] = useState<Obj[]>([]),
+    [redo, Y] = useState<Obj[]>([]);
+  const kind = page === 5 ? "material" : "weld";
+  const list = rows.filter(
+    (x) =>
+      x.kind === kind &&
+      (page !== 9 || x.issues.length) &&
+      (page !== 10 || x.status === "Approved") &&
+      (!filter || filter === x.status),
+  );
+  const editable = me.permissions.includes("edit");
+  const configs = db.packages.filter(
+    (x) => x.id === scoped || list.some((r) => r.package === x.id),
+  );
+  const fields = Array.from(
+    new Set<string>(
+      configs.flatMap((x) =>
+        x.config[kind].filter((c) => c.visible).map((c) => c.name),
+      ),
+    ),
+  );
+  const key = "layout-" + me.name + "-" + scoped + "-" + kind;
+  const pack = (r) => db.packages.find((y) => y.id === r.package);
+  const can = (r, k) =>
+    editable &&
+    pack(r).config[kind].some((c) => c.name === k && c.editable && !c.key) &&
+    !(
+      kind === "weld" &&
+      pack(r).config.rules.some((x) => x.active && x.target === k)
+    );
+  const data = useMemo(
+    () => list.map((r) => ({ ...r, data: { ...r.data, ...edits[r.id] } })),
+    [rows, filter, edits],
+  );
+  function stage(next) {
+    if (
+      new Set(rows.filter((r) => next[r.id]).map((r) => r.package)).size > 1
+    ) {
+      E("Review edits one package at a time");
+      return;
+    }
+    W([...undo.slice(-30), edits]);
+    Y([]);
+    V(next);
+  }
+  function change(next, r, k, v) {
+    if (!can(r, k)) throw Error("Selection contains a protected field");
+    next[r.id] = { ...next[r.id], [k]: String(v ?? "") };
+  }
+  function multi(action) {
+    try {
+      const api = grid.current.api,
+        focus = api.getFocusedCell();
+      const next = { ...edits };
+      if (action === "fill" && !focus) throw Error("Click a source cell first");
+      if (action === "replace" && !find) throw Error("Enter search text");
+      const col = focus?.column.getColId()?.slice(2);
+      for (const r of selected) {
+        if (action === "fill")
+          change(
+            next,
+            r,
+            col,
+            api.getDisplayedRowAtIndex(focus.rowIndex).data.data[col],
+          );
+        else
+          for (const k of fields)
+            if (r.data[k]?.includes(find))
+              change(next, r, k, r.data[k].replaceAll(find, replace));
+      }
+      if (!Object.keys(next).length) throw Error("No matching cells");
+      stage(next);
+      M("Changes");
+    } catch (e) {
+      E(String(e));
+    }
+  }
+  const revisions =
+    Object.keys(edits).length && modal === "Changes"
+      ? rows.filter((r) => edits[r.id])
+      : selected;
+  const active = pack(revisions[0] || detail || {}) || p;
+  function submit(action: string, items: any[], extra: Obj = {}) {
+    run(async () => {
+      const target = pack(items[0]);
+      if (!target || items.some((r) => r.package !== target.id))
+        throw Error("Select records in one package per operation");
+      const id = await api("records/" + target.id, {
+        action,
+        revisions: Object.fromEntries(items.map((r) => [r.id, r.revision])),
+        version: target.version,
+        ...extra,
+      });
+      if (id) download(id, file + ".xlsx");
+      M("");
+      T(null);
+      S([]);
+      grid.current?.api.deselectAll();
+      N("");
+      if (action === "edit") {
+        V({});
+        W([]);
+        Y([]);
+      }
+    });
+  }
+  const defs: any[] = useMemo(
+    () => [
+      {
+        headerName: "Rev",
+        width: 84,
+        pinned: "left",
+        field: "revision",
+        cellRenderer: ({ data: r }) => (
+          <button className="link" onClick={() => T(r)}>
+            r{r.revision} ↗
+          </button>
+        ),
+      },
+      ...(!scoped
+        ? [
+            {
+              headerName: "Package",
+              width: 130,
+              valueGetter: ({ data: r }) => pack(r).name,
+            },
+          ]
+        : []),
+      ...fields.map((k) => ({
+        headerName: k,
+        colId: "d:" + k,
+        valueGetter: ({ data: r }) => r.data[k],
+        editable: ({ data: r }) => can(r, k),
+        cellEditorSelector: ({ data: r }) => {
+          const values = pack(r).config[kind].find(
+            (c) => c.name === k,
+          )?.options;
+          return values?.length
+            ? { component: "agSelectCellEditor", params: { values } }
+            : undefined;
+        },
+        cellClass: ({ data: r }) =>
+          edits[r.id]?.[k] !== undefined
+            ? "changed"
+            : r.source[k] !== r.data[k]
+              ? "calculated"
+              : "",
+      })),
+      ...(kind === "weld"
+        ? [
+            {
+              headerName: "Status",
+              field: "status",
+              width: 178,
+              cellRenderer: ({ value }) => badge(value),
+            },
+          ]
+        : []),
+      ...(page === 9
+        ? [
+            {
+              headerName: "Validation",
+              width: 320,
+              valueGetter: ({ data: r }) =>
+                r.issues.map((x) => x.join(" • ")).join(", "),
+            },
+          ]
+        : []),
+    ],
+    [db, edits],
+  );
+  const map =
+    format === "eida"
+      ? active.config.eida
+      : active.config[kind]
+          .filter((c) => c.export)
+          .map((c) => [c.name, c.name]);
+  const changes = Object.keys(edits).length;
+  useEffect(() => {
+    if (!changes) return;
+    const warn = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = true;
+    };
+    document.body.dataset.unsaved = "true";
+    window.addEventListener("beforeunload", warn);
+    return () => {
+      delete document.body.dataset.unsaved;
+      window.removeEventListener("beforeunload", warn);
+    };
+  }, [changes]);
+  return (
+    <>
+      <article className="gridbox" data-ag-theme-mode={dark ? "dark" : "light"}>
+        <div className="row toolbar flex-wrap">
+          {kind === "material" && editable && (
+            <B
+              disabled={!!changes || !p.config.material.length}
+              onClick={() => M("Add material")}
+            >
+              Add material
+            </B>
+          )}
+          {kind === "weld" && (
+            <select
+              aria-label="Filter status"
+              value={filter}
+              onChange={(e) => {
+                F(e.target.value);
+                S([]);
+              }}
+            >
+              <option value="">All statuses</option>
+              <Options items={me.statuses} />
+            </select>
+          )}
+          <B variant="outline" onClick={() => M("Columns")}>
+            <Columns3 />
+            Columns
+          </B>
+          {editable && (
+            <>
+              <B
+                variant="outline"
+                disabled={!selected.length}
+                onClick={() => M("Replace")}
+              >
+                Replace
+              </B>
+              <B
+                variant="outline"
+                disabled={!selected.length}
+                onClick={() => multi("fill")}
+              >
+                Fill down
+              </B>
+              <B
+                variant="ghost"
+                title="Undo"
+                disabled={!undo.length}
+                onClick={() => {
+                  Y([...redo, edits]);
+                  V(undo.at(-1)!);
+                  W(undo.slice(0, -1));
+                }}
+              >
+                <Undo />
+              </B>
+              <B
+                variant="ghost"
+                title="Redo"
+                disabled={!redo.length}
+                onClick={() => {
+                  W([...undo, edits]);
+                  V(redo.at(-1)!);
+                  Y(redo.slice(0, -1));
+                }}
+              >
+                <Redo />
+              </B>
+            </>
+          )}
+          <div className="grow" />
+          {changes > 0 ? (
+            <B onClick={() => M("Changes")}>Review edits ({changes})</B>
+          ) : (
+            <>
+              {kind === "weld" && me.permissions.includes("approve") && (
+                <B
+                  variant="outline"
+                  disabled={!selected.length}
+                  onClick={() => M("Update status")}
+                >
+                  Update status
+                </B>
+              )}
+              {me.permissions.includes("export") && (
+                <B
+                  disabled={!selected.length}
+                  onClick={() => {
+                    G(kind === "material" ? "material" : "master");
+                    H(kind === "material" ? "Materials" : "Overall Master");
+                    M("Export preview");
+                  }}
+                >
+                  <Download />
+                  Export
+                </B>
+              )}
+            </>
+          )}
+        </div>
+        <div
+          style={{ height: "max(380px,calc(100vh - 300px))" }}
+          onCopy={copyCells}
+          onPaste={(e) => {
+            const api = grid.current.api,
+              focus = api.getFocusedCell();
+            if (!focus || e.target instanceof HTMLInputElement) return;
+            e.preventDefault();
+            try {
+              const next = { ...edits },
+                cols = api.getAllDisplayedColumns(),
+                start = cols.indexOf(focus.column);
+              e.clipboardData
+                .getData("text/plain")
+                .replace(/\r/g, "")
+                .replace(/\n$/, "")
+                .split("\n")
+                .forEach((line, i) =>
+                  line.split("\t").forEach((v, j) => {
+                    const r = api.getDisplayedRowAtIndex(
+                        i + focus.rowIndex,
+                      )?.data,
+                      col = cols[start + j]?.getColId();
+                    if (!r || !col?.startsWith("d:"))
+                      throw Error("Paste exceeds editable range");
+                    change(next, r, col.slice(2), v);
+                  }),
+                );
+              stage(next);
+            } catch (err) {
+              E(String(err));
+            }
+          }}
+        >
+          <AgGridReact
+            ref={grid}
+            theme={theme}
+            rowHeight={compact ? 31 : 43}
+            headerHeight={39}
+            rowData={data}
+            getRowId={(x) => String(x.data.id)}
+            columnDefs={defs}
+            onCellClicked={selectCells}
+            onFilterChanged={() => {
+              range.current = null;
+              grid.current?.api?.deselectAll();
+            }}
+            defaultColDef={{
+              cellClassRules: {
+                "range-cell": (e) => {
+                  if (!range.current) return false;
+                  const [a, b, c, d] = range.current,
+                    i = e.api.getAllDisplayedColumns().indexOf(e.column!);
+                  return (
+                    e.node.rowIndex! >= a &&
+                    e.node.rowIndex! <= b &&
+                    i >= c &&
+                    i <= d
+                  );
+                },
+              },
+              sortable: true,
+              filter: true,
+              resizable: true,
+              width: 158,
+            }}
+            quickFilterText={q}
+            rowSelection={{ mode: "multiRow", selectAll: "filtered" }}
+            onSelectionChanged={(e) => S(e.api.getSelectedRows())}
+            readOnlyEdit
+            onCellEditRequest={(e) => {
+              const next = { ...edits };
+              change(next, e.data, e.column.getColId().slice(2), e.newValue);
+              stage(next);
+            }}
+            onGridReady={(e) => {
+              if (localStorage[key])
+                e.api.applyColumnState({
+                  state: JSON.parse(localStorage[key]),
+                  applyOrder: true,
+                });
+            }}
+          />
+        </div>
+        <div className="row toolbar">
+          <b>{list.length} records</b> · {selected.length} selected{" "}
+          <p className="ml-auto">
+            Shift-click for range / Ctrl+C to copy · Blue calculated · Amber
+            unsaved
+          </p>
+        </div>
+      </article>
+      {page === 10 && (
+        <article className="mt-4">
+          <h2>Export history</h2>
+          {events
+            .filter((e) => e.action === "Workbook exported")
+            .map((e) => (
+              <button
+                className="link block my-3"
+                key={e.id}
+                onClick={() => download(e.changes.export, e.changes.name)}
+              >
+                {e.changes.name} · {date(e.time)}
+              </button>
+            ))}
+        </article>
+      )}
+      {modal && (
+        <Modal title={modal} close={() => M("")}>
+          {error && <div className="error">{error}</div>}
+          <div className="stack">
+            {modal === "Add material" && (
+              <form
+                className="stack"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const values = Object.fromEntries(
+                    new FormData(e.currentTarget),
+                  );
+                  run(async () => {
+                    await api("materials/" + p.id, values);
+                    M("");
+                  });
+                }}
+              >
+                {p.config.material.map((c) => (
+                  <label key={c.name}>
+                    {c.name}
+                    <input
+                      required={c.required || c.key}
+                      defaultValue={c.default}
+                      name={c.name}
+                    />
+                  </label>
+                ))}
+                <B disabled={busy}>Save material</B>
+              </form>
+            )}
+            {modal === "Columns" && (
+              <>
+                {grid.current.api.getColumns().map((c) => (
+                  <label key={c.getColId()}>
+                    <input
+                      type="checkbox"
+                      defaultChecked={c.isVisible()}
+                      onChange={(e) =>
+                        grid.current.api.setColumnsVisible(
+                          [c],
+                          e.target.checked,
+                        )
+                      }
+                    />{" "}
+                    {c.getColDef().headerName}{" "}
+                    <select
+                      defaultValue={c.getPinned() || ""}
+                      onChange={(e) =>
+                        grid.current.api.setColumnsPinned(
+                          [c],
+                          e.target.value || null,
+                        )
+                      }
+                    >
+                      <option value="">Unpinned</option>
+                      <option value="left">Pin left</option>
+                      <option value="right">Pin right</option>
+                    </select>
+                  </label>
+                ))}
+                <B
+                  onClick={() => {
+                    localStorage[key] = JSON.stringify(
+                      grid.current.api.getColumnState(),
+                    );
+                    M("");
+                  }}
+                >
+                  Save layout
+                </B>
+              </>
+            )}
+            {modal === "Replace" && (
+              <>
+                <input
+                  placeholder="Find"
+                  value={find}
+                  onChange={(e) => I(e.target.value)}
+                />
+                <input
+                  placeholder="Replace with"
+                  value={replace}
+                  onChange={(e) => R(e.target.value)}
+                />
+                <B onClick={() => multi("replace")}>Preview selected rows</B>
+              </>
+            )}
+            {modal === "Changes" && (
+              <>
+                {revisions.map((r) => (
+                  <div key={r.id}>
+                    #{r.id} · {r.status}
+                    {Object.entries(edits[r.id]).map(([k, v]) => (
+                      <p key={k}>
+                        {k} · {r.source[k]} → {String(v)}
+                      </p>
+                    ))}
+                  </div>
+                ))}
+                <p>
+                  Edits reset status to Draft. Submitted or exported records
+                  require revision.
+                </p>
+                <B
+                  disabled={busy}
+                  onClick={() => submit("edit", revisions, { changes: edits })}
+                >
+                  Confirm edits
+                </B>
+              </>
+            )}
+            {modal === "Update status" && (
+              <>
+                <select value={status} onChange={(e) => U(e.target.value)}>
+                  <Options items={me.statuses} />
+                </select>
+                <p>
+                  Confirm this status for {selected.length} selected records.
+                  This makes no external submission.
+                </p>
+                <B
+                  disabled={busy}
+                  onClick={() => submit("status", selected, { value: status })}
+                >
+                  Confirm status
+                </B>
+              </>
+            )}
+            {modal === "Export preview" && (
+              <>
+                {kind === "weld" && (
+                  <select
+                    value={format}
+                    onChange={(e) => {
+                      G(e.target.value);
+                      H(
+                        e.target.value === "master" ? "Overall Master" : "EIDA",
+                      );
+                    }}
+                  >
+                    <option value="master">Overall Master</option>
+                    <option value="eida" disabled={!active.config.eida.length}>
+                      EIDA 49 {!active.config.eida.length && "· Unconfigured"}
+                    </option>
+                  </select>
+                )}
+                <input value={file} onChange={(e) => H(e.target.value)} />
+                <div className="overflow-auto">
+                  <table>
+                    <thead>
+                      <tr>
+                        {map.map(([h]) => (
+                          <th key={h}>{h}</th>
+                        ))}
+                        {format === "master" && (
+                          <>
+                            <th>Workflow status</th>
+                            <th>Revision</th>
+                          </>
+                        )}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {selected.slice(0, 30).map((r) => (
+                        <tr key={r.id}>
+                          {map.map(([h, k]) => (
+                            <td key={h}>{r.data[k]}</td>
+                          ))}
+                          {format === "master" && (
+                            <>
+                              <td>{r.status}</td>
+                              <td>{r.revision}</td>
+                            </>
+                          )}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+                <p>
+                  First 30 rows shown. Blocking errors prevent export. EIDA
+                  exports mark Approved records as Exported only.
+                </p>
+                <B
+                  disabled={busy}
+                  onClick={() => submit(format, selected, { filename: file })}
+                >
+                  Export {selected.length} records
+                </B>
+              </>
+            )}
+          </div>
+        </Modal>
+      )}
+      {detail && (
+        <Modal
+          title={"Record #" + detail.id + " · Revision " + detail.revision}
+          close={() => T(null)}
+        >
+          {error && <div className="error">{error}</div>}
+          <div className="stack">
+            {badge(detail.status)}
+            <table>
+              <thead>
+                <tr>
+                  <th>Field</th>
+                  <th>Stored</th>
+                  <th>Processed</th>
+                </tr>
+              </thead>
+              <tbody>
+                {Object.keys(detail.data).map((k) => (
+                  <tr key={k}>
+                    <td>{k}</td>
+                    <td>{detail.source[k]}</td>
+                    <td>{detail.data[k]}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            {detail.issues.map(([level, msg], i) => (
+              <div key={i}>
+                {badge(level)} {msg}
+              </div>
+            ))}
+            {detail.trace.map(([code, value]) => (
+              <p key={code}>
+                {code} → {value}
+              </p>
+            ))}
+            {detail.candidates && (
+              <label>
+                Material selection
+                <select
+                  disabled={!editable || !!changes}
+                  value={detail.selected || ""}
+                  onChange={(e) => {
+                    if (
+                      e.target.value &&
+                      confirm("Confirm material and revise this record?")
+                    )
+                      submit("select", [detail], { value: e.target.value });
+                  }}
+                >
+                  <option value="">Select material</option>
+                  {detail.candidates.map((id) => (
+                    <option key={id} value={id}>
+                      {Object.values(
+                        db.records.find((r) => r.id === id).data,
+                      ).join(" · ")}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            {editable && (
+              <div className="row">
+                <select value={field} onChange={(e) => A(e.target.value)}>
+                  <option value="">Whole row</option>
+                  <Options items={fields} />
+                </select>
+                <input
+                  placeholder="Add comment"
+                  value={note}
+                  onChange={(e) => N(e.target.value)}
+                />
+                <B
+                  onClick={() =>
+                    changes
+                      ? E("Review pending edits first")
+                      : submit("comment", [detail], { field, value: note })
+                  }
+                >
+                  Add
+                </B>
+              </div>
+            )}
+            <h2>Record history</h2>
+            {events
+              .filter(
+                (e) =>
+                  e.record === detail.id || e.changes.ids?.includes(detail.id),
+              )
+              .map((e) => (
+                <details key={e.id}>
+                  <summary>
+                    {e.action} · {e.actor} · {date(e.time)}
+                  </summary>
+                  <pre>{JSON.stringify(e.changes, null, 2)}</pre>
+                </details>
+              ))}
+          </div>
+        </Modal>
+      )}
+    </>
+  );
+}

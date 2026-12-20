@@ -1,0 +1,12 @@
+**
+!frontend/
+!frontend/src/**
+!frontend/index.html
+!frontend/*.json
+!frontend/vite.config.ts
+!backend/
+!backend/*.py
+!backend/alembic.ini
+!backend/migrations/**
+!backend/requirements.txt
+**/__pycache__

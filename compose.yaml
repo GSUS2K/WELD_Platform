@@ -1,0 +1,26 @@
+services:
+  db:
+    image: postgres:17
+    environment:
+      POSTGRES_DB: weld
+      POSTGRES_USER: weld
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Generate a local .env password}
+    volumes:
+      - database:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U weld -d weld"]
+      interval: 4s
+      timeout: 3s
+      retries: 25
+  app:
+    build: .
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql+psycopg://weld:${POSTGRES_PASSWORD}@db/weld
+    ports:
+      - "127.0.0.1:8080:8000"
+volumes:
+  database:
+
