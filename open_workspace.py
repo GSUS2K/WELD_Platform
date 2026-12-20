@@ -18,19 +18,30 @@ def ready():
         return False
 
 
+def launch_browser():
+    print(f"WeldAuto is ready. If no browser opens, visit {URL}", flush=True)
+    try:
+        if webbrowser.open(URL):
+            return
+    except (OSError, webbrowser.Error):
+        pass
+    print(f"Could not open the default browser. Open {URL} manually.", flush=True)
+
+
 def open_when_ready():
     for _ in range(120):
         if ready():
-            webbrowser.open(URL)
+            launch_browser()
             return
         time.sleep(0.25)
+    print(f"Still waiting for the server. Try {URL} after startup.", flush=True)
 
 
 if __name__ == "__main__":
     if "--existing" in sys.argv:
         if not ready():
             sys.exit(1)
-        webbrowser.open(URL)
+        launch_browser()
         sys.exit(0)
 
     import uvicorn
