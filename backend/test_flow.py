@@ -510,6 +510,7 @@ def test_duplicate_decisions_and_date_correction(api):
         json={
             "action": "edit",
             "changes": {"1": {"Date": ""}},
+            "reason": "Verified the date was entered in error",
             "revisions": {"1": 1},
             "version": 1,
         },

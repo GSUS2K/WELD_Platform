@@ -290,7 +290,7 @@ def entry(s: DB, request: Request, id: int, c: Change):
 @router.get("/datasets/{id}/history/{entry_id}")
 def history(s: DB, request: Request, id: int, entry_id: int):
     u = current(s, request)
-    d = require(s, u, id)
+    require(s, u, id)
     return [
         dict(time=e.time, actor=e.actor, action=e.action, changes=e.changes)
         for e in s.query(Event)
@@ -428,6 +428,9 @@ def ingest(
     from fastapi import HTTPException
 
     for line, row in data["rows"]:
+        if set(data.get("unavailable", {}).get(line, [])) & {source(f) for f in mapped}:
+            errors.append(line)
+            continue
         values = {f.id: row[source(f)] for f in mapped}
         sig = signature(values)
         hits = existing.get(sig, [])
@@ -481,6 +484,7 @@ def ingest(
         names=data["names"],
         preview=[{f.label: v[f.id] for f in fields} for _, v, _ in accepted[:5]],
         total=len(data["rows"]),
+        unavailable=data.get("unavailable", {}),
         valid=len(accepted) + len(updates),
         token=fingerprint,
         updates=len(updates),
@@ -572,6 +576,10 @@ def link(s: DB, request: Request, id: int, c: Links):
     r = s.query(Record).filter_by(id=id, kind="weld").with_for_update().first()
     check(r and access(u, r.package), "Weld unavailable", 403)
     check(r.revision == c.revision, "Refresh stale weld", 409)
+    check(
+        not r.context or not r.context.details.get("archived"),
+        "Start a revision before editing history",
+    )
     if r.submitted or r.status == "Exported":
         check(
             u.role == "Administrator",
@@ -734,6 +742,10 @@ def confirm_report(s: DB, request: Request, id: int, c: ConfirmReport):
     p = s.get(Package, r.package)
     check(p.config.get("processing"), "Processing disabled")
     old = evaluate(p, r, [])
+    check(
+        not old["context"].get("archived"),
+        "Start a revision before changing historical reports",
+    )
     report = old["ndt"][c.method]
     check(
         c.number in report["numbers"] and c.value.strip(),

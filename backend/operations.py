@@ -10,7 +10,9 @@ from workbooks import write
 
 
 class Operation(BaseModel):
-    action: Literal["status", "edit", "comment", "master", "eida", "material", "select"]
+    action: Literal[
+        "reprocess", "status", "edit", "comment", "master", "eida", "material", "select"
+    ]
     revisions: dict[int, int] = Field(min_length=1)
     version: int
     value: str = Field(default="", max_length=2000)
@@ -47,6 +49,33 @@ def operate(s, u, p, o):
     for r in records:
         before = image(r)
         result = evaluate(p, r, mats)
+        if a == "reprocess":
+            check(kind == "weld" and o.reason.strip(), "Select welds and give a reason")
+            archived = bool(result["context"].get("archived"))
+            if archived or r.submitted or r.status in ("Exported", "Accepted"):
+                check("review" in roles[u.role], "Reviewer access required", 403)
+                if archived:
+                    r.context.details = {**r.context.details, "archived": False}
+                r.status = "Requires revision"
+            elif r.status in ("Approved", "Validated"):
+                r.status = "Under review"
+            r.revision += 1
+            s.flush()
+            log(
+                s,
+                u,
+                "Weld reprocessed",
+                p,
+                r,
+                before=result,
+                after=evaluate(p, r, mats),
+                reason=o.reason,
+            )
+            continue
+        check(
+            not result["context"].get("archived") or a in ("master", "comment"),
+            "Start a revision with Reprocess before changing historical records",
+        )
         if exporting:
             check((a == "material") == (kind == "material"), "Wrong export type")
             check(not blocked(result), f"Blocking errors in record {r.id}")
@@ -56,6 +85,12 @@ def operate(s, u, p, o):
                     "Samples cannot be submitted. Import reviewed operational data first.",
                 )
                 check(r.status == "Approved", "Approve records before EIDA export")
+            result["normalizeSheet"] = (p.config.get("policy") or {}).get(
+                "normalizeSheet", False
+            )
+            result["applicable"] = (p.config.get("policy") or {}).get(
+                "applicable", list(result.get("upload", {}))
+            )
             snapshots.append(result)
             continue
         if a == "comment":
@@ -82,6 +117,8 @@ def operate(s, u, p, o):
             r.submitted = r.submitted or o.value in external
         else:
             if a == "edit":
+                if p.config.get("policy") and kind == "weld":
+                    check(o.reason.strip(), "Provide a reason for the correction")
                 allowed = {
                     c["name"] for c in cols if c["editable"] and not c["key"]
                 } - {
@@ -131,7 +168,7 @@ def operate(s, u, p, o):
             r,
             before=before,
             after=evaluate(p, r, mats),
-            reason=o.reason,
+            reason=o.reason or "Manual " + a + " confirmed",
         )
     if exporting:
         mapping = (
@@ -163,6 +200,7 @@ def operate(s, u, p, o):
                     else next(c.get("type", "Text") for c in cols if c["name"] == f)
                     for _, f in mapping
                 ],
+                eida=a == "eida",
             ),
             snapshot=dict(
                 package=p.id, version=p.version, fields=mapping, records=snapshots

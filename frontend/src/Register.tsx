@@ -114,7 +114,17 @@ export default function Register({
     switch (facet) {
       case "Branched":
       case "Unbranched":
-        return r.context?.category === facet;
+        return (r.classification || r.context?.category) === facet;
+      case "ISO review":
+        return r.drawing && !r.drawing.identifier;
+      case "Historical":
+        return r.context?.archived;
+      case "Check EIDA material":
+        return r.sides?.to?.createRequired;
+      case "From issue":
+        return r.sides && !r.sides.from.selected;
+      case "To issue":
+        return r.sides && !r.sides.to.selected;
       case "Completed":
         return r.complete === true;
       case "Pending completion":
@@ -157,6 +167,7 @@ export default function Register({
   const pack = (r) => db.packages.find((y) => y.id === r.package);
   const can = (r, k) =>
     editable &&
+    !r.context?.archived &&
     !(r.sides && ["Material Desc (From)", "Material Desc (To)"].includes(k)) &&
     pack(r).config[kind].some((c) => c.name === k && c.editable && !c.key) &&
     !(
@@ -274,6 +285,89 @@ export default function Register({
         colId: "d:" + k,
         valueGetter: ({ data: r }) => r.data[k],
         editable: ({ data: r }) => can(r, k),
+        ...(["Material Desc (From)", "Material Desc (To)"].includes(k)
+          ? {
+              width: 270,
+              cellRenderer: ({ data: r, value }) => {
+                const side = k.includes("From") ? "from" : "to",
+                  x = r.sides?.[side];
+                if (!x) return value;
+                const field = "material_" + side,
+                  active = r.context?.links?.[field];
+                if (!x.items.length)
+                  return (
+                    <span title={x.explanation}>
+                      {x.createRequired ? "Check EIDA entry" : x.message}
+                    </span>
+                  );
+                return (
+                  <select
+                    style={{ width: "100%", height: "100%", padding: "0 4px" }}
+                    title={x.explanation}
+                    aria-label={k + " weld " + r.id}
+                    disabled={!editable || !!Object.keys(edits).length}
+                    value={active?.id || ""}
+                    onClick={(e) => e.stopPropagation()}
+                    onChange={(e) => {
+                      const choice = x.items.find(
+                        (i) => i.id === +e.target.value,
+                      );
+                      if (
+                        !confirm(
+                          "Confirm " +
+                            (choice
+                              ? choice.description + " · " + choice.issuer
+                              : "automatic matching") +
+                            " and return this weld to review?",
+                        )
+                      )
+                        return;
+                      const refs: Obj = {
+                        ...r.context?.links,
+                        [field]: choice || null,
+                        ...(side === "from" && r.classification === "Branched"
+                          ? { material_to: null }
+                          : {}),
+                      };
+                      run(() =>
+                        api("links/" + r.id, {
+                          revision: r.revision,
+                          category: r.context?.category || "",
+                          versions: Object.fromEntries(
+                            Object.entries(refs)
+                              .filter(([, v]) => v)
+                              .map(([key, v]) => [key, v.revision]),
+                          ),
+                          ...Object.fromEntries(
+                            Object.entries(refs).map(([key, v]) => [
+                              key,
+                              v?.id ?? null,
+                            ]),
+                          ),
+                        }),
+                      );
+                    }}
+                  >
+                    <option value="">
+                      {x.selected && !active
+                        ? x.selected.description
+                        : "Automatic · " + x.items.length + " eligible"}
+                    </option>
+                    {active && !x.items.some((i) => i.id === active.id) && (
+                      <option value={active.id}>
+                        Invalid selection #{active.id}
+                      </option>
+                    )}
+                    {x.items.map((i) => (
+                      <option key={i.id} value={i.id}>
+                        {i.issuer} · {i.size} · {i.description} · #{i.id}
+                      </option>
+                    ))}
+                  </select>
+                );
+              },
+            }
+          : {}),
         cellEditorSelector: ({ data: r }) => {
           const values = pack(r).config[kind].find(
             (c) => c.name === k,
@@ -373,6 +467,12 @@ export default function Register({
                     "Unbranched",
                     "Branched",
                     "Needs correction",
+                    "Multiple material candidates",
+                    "From issue",
+                    "To issue",
+                    "Check EIDA material",
+                    "ISO review",
+                    "Historical",
                     "Completed",
                     "Approved & clear",
                   ]}
@@ -489,6 +589,24 @@ export default function Register({
               <B onClick={() => M("Changes")}>Review edits ({changes})</B>
             ) : (
               <>
+                {kind === "weld" && editable && (
+                  <B
+                    variant="outline"
+                    disabled={!selected.length && !currentRow}
+                    onClick={() => {
+                      const items = selected.length ? selected : [currentRow];
+                      const reason = prompt(
+                        "Reprocess " +
+                          items.length +
+                          " weld(s) using current settings. Submitted and historical records will enter revision. Enter a reason.",
+                      );
+                      if (reason?.trim())
+                        submit("reprocess", items, { reason });
+                    }}
+                  >
+                    Reprocess
+                  </B>
+                )}
                 {kind === "weld" && me.permissions.includes("approve") && (
                   <B
                     variant="outline"
@@ -761,10 +879,7 @@ export default function Register({
                 <B
                   disabled={busy}
                   onClick={() => {
-                    const reason = prompt(
-                      "Reason for these changes (optional)",
-                      "",
-                    );
+                    const reason = prompt("Reason for these changes", "");
                     if (reason !== null)
                       submit("edit", revisions, { changes: edits, reason });
                   }}

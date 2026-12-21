@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 from auth import access, check, current
 from catalog import DB, require, router
 from db import Entry, Event, Export, Package, Record
-from policy import HEADINGS
+from policy import HEADINGS, sheet_number
 from register import evaluate, image, log
 from workbooks import write
 
@@ -67,11 +67,17 @@ def generate(s: DB, request: Request, c: Selection):
             409,
         )
         data = evaluate(p, r, [])
+        data["normalizeSheet"] = (p.config.get("policy") or {}).get(
+            "normalizeSheet", False
+        )
+        data["applicable"] = packs_applicable(s, r.package)
         errors = [m for level, m in data["issues"] if level == "Error"]
         if [h for h, _ in p.config["eida"]] != HEADINGS:
             errors.append("Standard EIDA mapping required")
         if p.config["match"]:
             errors.append("Use the legacy package exporter")
+        if data["context"].get("archived"):
+            errors.append("Start a historical revision first")
         if data["context"].get("sample"):
             errors.append("Sample only")
         if r.status != "Approved" and not (
@@ -101,7 +107,9 @@ def generate(s: DB, request: Request, c: Selection):
     book = Export(
         name=c.filename + ".xlsx",
         content=write(
-            HEADINGS, [[data["upload"][h] for h in HEADINGS] for r, data in eligible]
+            HEADINGS,
+            [[data["upload"][h] for h in HEADINGS] for r, data in eligible],
+            eida=True,
         ),
         snapshot=dict(
             versions=versions, records=[data for r, data in eligible], fields=HEADINGS
@@ -137,6 +145,10 @@ def generate(s: DB, request: Request, c: Selection):
             export=book.id,
         )
     return book.id
+
+
+def packs_applicable(s, id):
+    return (s.get(Package, id).config.get("policy") or {}).get("applicable", HEADINGS)
 
 
 class Confirmation(BaseModel):
@@ -195,10 +207,16 @@ def submission(s: DB, request: Request, id: int, c: Confirmation):
             "Map the history identifiers",
         )
         index = {}
+        modes = {bool(r.get("normalizeSheet")) for r in saved.values()}
         for x in s.query(Entry).filter_by(dataset=d.id):
-            index.setdefault(
-                tuple(x.data.get(k, "") for k in c.keys.values()), []
-            ).append(x.id)
+            for normalize in modes:
+                identity = tuple(
+                    sheet_number(x.data.get(k, ""))
+                    if normalize and h == "Sheet No."
+                    else x.data.get(k, "")
+                    for h, k in c.keys.items()
+                )
+                index.setdefault((normalize, identity), []).append(x.id)
     counts = (
         Counter(tuple(a["upload"].get(h, "") for h in c.keys) for a in saved.values())
         if c.method == "Report"
@@ -217,7 +235,7 @@ def submission(s: DB, request: Request, id: int, c: Confirmation):
         if c.method == "Report":
             check(not d.scope or d.scope == r.package, "Report package mismatch")
             key = tuple(x["upload"].get(h, "") for h in c.keys)
-            hits = index.get(key, [])
+            hits = index.get((bool(x.get("normalizeSheet")), key), [])
             check(
                 all(key) and len(hits) == 1,
                 "Missing or ambiguous history match for Weld #" + str(r.id),
@@ -226,6 +244,26 @@ def submission(s: DB, request: Request, id: int, c: Confirmation):
             check(
                 evidence not in used and counts[key] == 1,
                 "Multiple exported welds share a report identity",
+            )
+            actual = s.get(Entry, evidence).data
+            differences = []
+            for field in d.fields:
+                heading = field["label"].strip()
+                if heading not in HEADINGS or heading in c.keys:
+                    continue
+                v = actual.get(field["id"], "")
+                expected = x["upload"].get(heading, "")
+                if heading not in x.get("applicable", HEADINGS) and not expected:
+                    continue
+                if v != expected:
+                    differences.append(heading)
+            check(
+                not differences,
+                "Weld #"
+                + str(r.id)
+                + " differs from the report in "
+                + ", ".join(differences)
+                + ". Resolve before confirmation.",
             )
             used.add(evidence)
         before = image(r)
@@ -247,4 +285,5 @@ def submission(s: DB, request: Request, id: int, c: Confirmation):
             dataset=c.dataset,
             entry=evidence,
             keys=c.keys,
+            submittedSnapshot=x["upload"],
         )

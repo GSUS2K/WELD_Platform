@@ -24,6 +24,7 @@ class Checks(BaseModel):
         "iso": "Error",
         "shop": "Error",
     }
+    unweldedLevels: dict[str, Literal["Info", "Warning", "Error"]] = {}
     wps: str = "WPS"
     shop: str = "Shop / Field"
     revision: str = "Rev. No."
@@ -120,7 +121,17 @@ def verify(cfg, refs, result):
     out = result["upload"]
 
     def issue(k, msg):
-        result["issues"].append([c["levels"].get(k, "Error"), msg])
+        result["issues"].append(
+            [
+                (
+                    c.get("unweldedLevels", {}).get(k)
+                    if result["complete"] is False
+                    else None
+                )
+                or c["levels"].get(k, "Error"),
+                msg,
+            ]
+        )
 
     iso = data.get(p["original"], "")
     resolved, method = resolve(refs, iso)

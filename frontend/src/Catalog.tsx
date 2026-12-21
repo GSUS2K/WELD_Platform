@@ -469,8 +469,9 @@ function Importer({ ds, kind, p, run, error, choose, close }: Obj) {
     >
       <div className="stack">
         <p>
-          Use a values-only worksheet with unique headings. The import never
-          runs macros. Updates replace mapped cells, including mapped blanks.
+          Excel imports use cached results. Duplicate or blank headings show
+          column letters. The import never runs macros. Updates replace mapped
+          cells, including mapped blanks.
         </p>
         <input
           type="file"
@@ -590,6 +591,18 @@ function Importer({ ds, kind, p, run, error, choose, close }: Obj) {
               </details>
             )}
             <p>
+              {!!Object.keys(preview.unavailable || {}).length && (
+                <strong>
+                  Unavailable Excel results on{" "}
+                  {Object.keys(preview.unavailable).length} rows. Check{" "}
+                  {Array.from(
+                    new Set(Object.values(preview.unavailable).flat()),
+                  )
+                    .slice(0, 8)
+                    .join(", ")}
+                  .{" "}
+                </strong>
+              )}
               {preview.valid} valid of {preview.total} · Duplicate lines{" "}
               {preview.duplicates.slice(0, 10).join(", ") || "none"} · Invalid
               lines {preview.errors.slice(0, 10).join(", ") || "none"}
@@ -1496,6 +1509,13 @@ export function Relationships({ db, r, run, me, changes }: Obj) {
   const [adding, add] = useState<any>();
   const [links, L] = useState<Obj>(r.context?.links || {}),
     [category, C] = useState(r.context?.category || "");
+  if (r.context?.archived)
+    return (
+      <p>
+        Historical snapshot · {r.context.file} / {r.context.sheet} / row{" "}
+        {r.context.line}. Select Reprocess to start a working revision.
+      </p>
+    );
   return (
     <div className="stack">
       <p>

@@ -103,6 +103,13 @@ export function ProcessingReview({ r, links, L, db, me, run, add }: Obj) {
             <b>
               {side === "from" ? "From" : "To"} · {x.message}
             </b>
+            <p>{x.explanation}</p>
+            {x.createRequired && (
+              <strong>
+                Check for a header-size entry. If missing, create it manually in
+                EIDA and the Material Master.
+              </strong>
+            )}
             {x.largest != null && <p>Largest eligible size · {x.largest}</p>}
             {x.selected && (
               <p>
@@ -292,11 +299,25 @@ export function ProcessingSettings({ db, p, cfg, set, fields }: Obj) {
             ))}
             {Object.keys(v.levels).map((k) => (
               <label key={k}>
-                {k}
+                {k} · Welded
                 <select
                   value={v.levels[k]}
                   onChange={(e) =>
                     verify({ levels: { ...v.levels, [k]: e.target.value } })
+                  }
+                >
+                  <Options items={["Error", "Warning", "Info"]} />
+                </select>
+                Unwelded
+                <select
+                  value={v.unweldedLevels?.[k] || v.levels[k]}
+                  onChange={(e) =>
+                    verify({
+                      unweldedLevels: {
+                        ...v.unweldedLevels,
+                        [k]: e.target.value,
+                      },
+                    })
                   }
                 >
                   <Options items={["Error", "Warning", "Info"]} />
@@ -447,6 +468,10 @@ export function ProcessingSettings({ db, p, cfg, set, fields }: Obj) {
       ))}
       <details>
         <summary>Side checks and messages</summary>
+        <p>
+          Choose severity for welded joints first, then unwelded joints.
+          Multiple eligible matches always require confirmation.
+        </p>
         {Object.keys(c.messages).map((k) => (
           <div className="row" key={k}>
             <label>
@@ -460,6 +485,7 @@ export function ProcessingSettings({ db, p, cfg, set, fields }: Obj) {
             </label>
             {k !== "ok" && (
               <select
+                aria-label={k + " welded"}
                 value={c.severity[k]}
                 onChange={(e) =>
                   update({ severity: { ...c.severity, [k]: e.target.value } })
@@ -467,6 +493,24 @@ export function ProcessingSettings({ db, p, cfg, set, fields }: Obj) {
               >
                 <Options items={["Error", "Warning", "Info"]} />
               </select>
+            )}
+            {k !== "ok" && (
+              <label>
+                Unwelded
+                <select
+                  value={c.unweldedSeverity?.[k] || "Info"}
+                  onChange={(e) =>
+                    update({
+                      unweldedSeverity: {
+                        ...c.unweldedSeverity,
+                        [k]: e.target.value,
+                      },
+                    })
+                  }
+                >
+                  <Options items={["Error", "Warning", "Info"]} />
+                </select>
+              </label>
             )}
           </div>
         ))}

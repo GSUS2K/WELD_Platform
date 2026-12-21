@@ -36,7 +36,24 @@ def image(r):
     )
 
 
+def preserved(data, cfg):
+    from policy import HEADINGS
+
+    return dict(
+        data=dict(data),
+        upload={h: data.get(h, "") for h in HEADINGS},
+        issues=[],
+        trace=[
+            ["Historical values preserved", "Start a revision to apply current rules"]
+        ],
+        complete=bool(data.get((cfg.get("policy") or {}).get("date", "Date"))) or None,
+        candidates=None,
+    )
+
+
 def evaluate(p, r, materials):
+    if r.context and r.context.details.get("archived"):
+        return {**image(r), **preserved(r.data, p.config)}
     result = process(p.config, r.kind, r.data, materials)
     if r.kind == "weld":
         enrich(p, result, image(r)["context"])
@@ -101,6 +118,8 @@ def compare(
     args=None,
     u=None,
     choices=None,
+    archive=False,
+    initial="Draft",
 ):
     cfg = p.config
     cols = cfg[kind]
@@ -179,11 +198,12 @@ def compare(
         ):
             values = {}
             error = "Check transformation or missing / ambiguous lookup"
-        status = raw.get(statusField, "") if statusField else ""
+        status = raw.get(statusField, "") if statusField else initial if archive else ""
         matches = []
         if policy:
             if (
-                cfg.get("processing")
+                not archive
+                and cfg.get("processing")
                 and values.get(policy["original"])
                 and not values.get(policy["corrected"])
             ):
@@ -229,7 +249,13 @@ def compare(
             group = key
         before = old.data if old else {}
         after = {
-            **(before if old else {c["name"]: c["default"] for c in cols}),
+            **(
+                before
+                if old
+                else {}
+                if archive
+                else {c["name"]: c["default"] for c in cols}
+            ),
             **values,
         }
         if status and status not in statuses:
@@ -246,8 +272,12 @@ def compare(
             status = old.status if old and not changed else "Draft"
         if old and not changed and old.status == status:
             error = "Unchanged"
-        result = process(cfg, kind, after, materials)
-        if kind == "weld":
+        if archive and not status:
+            status = "Draft"
+        result = (
+            preserved(after, cfg) if archive else process(cfg, kind, after, materials)
+        )
+        if kind == "weld" and not archive:
             enrich(
                 p,
                 result,
@@ -278,7 +308,7 @@ def compare(
                         status=r.status,
                         revision=r.revision,
                         data=r.data,
-                        locked=r.identity.startswith("sample:"),
+                        locked=archive or r.identity.startswith("sample:"),
                     )
                     for r in matches
                     if r.package == p.id
@@ -334,6 +364,7 @@ def apply_row(s, u, p, b, x, materials, r):
             "sheet": b.settings["sheet"],
             "line": x["line"],
             "batch": b.id,
+            "archived": b.settings.get("archive", False),
         }
         r.context = ctx
     r.data = x["after"]
@@ -350,4 +381,9 @@ def apply_row(s, u, p, b, x, materials, r):
         after=evaluate(p, r, materials),
         batch=b.id,
         line=x["line"],
+        reason=b.settings.get("reason", "") or "Reviewed workbook import",
+        original=x["raw"] if b.settings.get("archive") else None,
+        submittedSnapshot=dict(r.data)
+        if b.settings.get("archive") and r.submitted
+        else None,
     )

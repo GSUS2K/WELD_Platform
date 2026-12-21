@@ -1,5 +1,6 @@
 """Versioned WELD defaults. Only explicitly configured packages use these policies."""
 
+import re
 from datetime import datetime
 from decimal import Decimal
 from typing import Literal
@@ -37,6 +38,7 @@ class Policy(BaseModel):
     root: str = "Welder 1"
     cap: str = "Welder 2"
     date: str = "Date"
+    normalizeSheet: bool = False
     fallback: bool = True
     reverseFallback: bool = True
     visual: bool = True
@@ -48,11 +50,23 @@ class Policy(BaseModel):
 
 
 def defaults(package):
-    return Policy(comments="Mapped" if package == "F02B03" else "Blank").model_dump()
+    return Policy(
+        normalizeSheet=True, comments="Mapped" if package == "F02B03" else "Blank"
+    ).model_dump()
+
+
+def sheet_number(value):
+    match = re.fullmatch(r"\s*([0-9]+)\s+of\s+([0-9]+)\s*", value, re.IGNORECASE)
+    return "/".join(match.groups()) if match else value
 
 
 def business_key(policy, d):
-    values = tuple(d.get(field, "") for field in policy["identity"])
+    values = tuple(
+        sheet_number(d.get(field, ""))
+        if field == "Sheet No." and policy.get("normalizeSheet")
+        else d.get(field, "")
+        for field in policy["identity"]
+    )
     return values if all(str(v).strip() for v in values) else None
 
 
@@ -84,6 +98,13 @@ def engineering(policy, d, issues, trace):
     if not d.get(policy["corrected"], "").strip():
         issues.append(["Warning", "Corrected ISO not confirmed"])
     if has_date:
+        try:
+            parsed = datetime.strptime(d[date_field], "%Y-%m-%d").date()
+            if parsed.isoformat() != d[date_field] or parsed.year < 1900:
+                raise ValueError
+        except ValueError:
+            issues.append(["Error", date_field + " must be a valid YYYY-MM-DD date"])
+            return None
         return True
     if not (has_root or has_cap or has_date):
         return False
@@ -96,6 +117,8 @@ def projection(cfg, d, complete):
     if not policy:
         return out
     out.update(policy["constants"])
+    if policy.get("normalizeSheet") and "Sheet No." in out:
+        out["Sheet No."] = sheet_number(out["Sheet No."])
     if policy["visual"]:
         out["Visual"] = policy["visualValue"] if complete is True else ""
     out["Status"] = policy["defaultStatus"]

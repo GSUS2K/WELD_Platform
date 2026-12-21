@@ -591,6 +591,21 @@ export function Inspector({
                     {e.actor} · {date(e.time)}
                   </p>
                 </summary>
+                {e.changes.reason && <p>{e.changes.reason}</p>}
+                {e.changes.submittedSnapshot && (
+                  <details>
+                    <summary>Submitted snapshot</summary>
+                    <pre>
+                      {JSON.stringify(e.changes.submittedSnapshot, null, 2)}
+                    </pre>
+                  </details>
+                )}
+                {e.changes.original && (
+                  <details>
+                    <summary>Original source row</summary>
+                    <pre>{JSON.stringify(e.changes.original, null, 2)}</pre>
+                  </details>
+                )}
                 {e.changes.before?.source && e.changes.after?.source && (
                   <table>
                     <thead>

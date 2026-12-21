@@ -72,7 +72,8 @@ class Settings(BaseModel):
     restrictions: dict[str, list[str]] = {}
     requireLocation: bool = False
     aliases: dict[str, str] = {}
-    olets: list[str] = ["OLET"]
+    olets: list[str] = ["OLET", "SOCKOLET", "WELDOLET"]
+    unweldedSeverity: dict[str, Level] = {k: "Info" for k in MESSAGES if k != "ok"}
     types: dict[str, list[str]] = {
         "BRANCH": ["Branched", "FW"],
         "BUTT": ["Unbranched", "BW"],
@@ -123,6 +124,10 @@ class Settings(BaseModel):
         for name in ["fields", "material", "messages", "severity", "inspection"]:
             if set(getattr(self, name)) != set(type(self).model_fields[name].default):
                 raise ValueError("Missing or unknown " + name)
+        if not set(self.unweldedSeverity) <= set(self.severity) or not set(
+            self.checks.unweldedLevels
+        ) <= set(self.checks.levels):
+            raise ValueError("Unknown unwelded check")
         if set(self.checks.levels) != {
             "spec",
             "wps",
@@ -366,9 +371,7 @@ def classify(c, d, override=""):
             return "OLET" if x in c["olets"] else x
 
         category = (
-            c["combinations"].get(family(a) + "|" + family(b), "Unbranched")
-            if a and b
-            else ""
+            c["combinations"].get(family(a) + "|" + family(b), "") if a and b else ""
         )
     return override or category, code
 
@@ -407,6 +410,7 @@ def candidates(c, refs, d, side, size, header):
                 "size",
                 lambda x: (
                     numeric(x["size"]) is not None
+                    and numeric(x["size"]) > 0
                     and (header or numeric(x["size"]) == numeric(size))
                 ),
             ),
@@ -425,7 +429,6 @@ def candidates(c, refs, d, side, size, header):
                 problem = reason
                 break
         if items:
-            preferred = [x for x in items if norm(x["issuer"]) in priorities]
 
             def rank(x):
                 return (
@@ -435,7 +438,7 @@ def candidates(c, refs, d, side, size, header):
                 )
 
             return sorted(
-                preferred or items,
+                items,
                 key=lambda x: (rank(x), -numeric(x["size"]), x["id"]),
             ), "ok"
     return [], problem
@@ -462,19 +465,7 @@ def choose(c, items, reason, manual, header):
             None,
         )
         return selected, "ok" if selected else "invalid"
-    if header and len({numeric(x["size"]) for x in items}) > 1:
-        return None, "choose"
-    top = next(
-        (
-            [x for x in items if norm(x["issuer"]) == issuer]
-            for issuer in c["priorities"]
-            if any(norm(x["issuer"]) == issuer for x in items)
-        ),
-        items,
-    )
-    if len(top) == 1:
-        return top[0], "ok"
-    return None, "choose"
+    return (items[0], "ok") if len(items) == 1 else (None, "choose")
 
 
 def report_results(c, refs, raw, decisions, issues):
@@ -571,8 +562,25 @@ def apply(cfg, result, refs, context=None):
         )
     category, code = classify(c, d, ctx.get("category", ""))
     branch = category == "Branched"
+
+    def level(reason):
+        if result["complete"] is False:
+            return c.get("unweldedSeverity", {}).get(reason, "Info")
+        return c["severity"][reason]
+
     if not category or not code:
-        issues.append([c["severity"]["joint"], c["messages"]["joint"]])
+        issues.append(
+            [
+                level("joint"),
+                c["messages"]["joint"]
+                + " · "
+                + " / ".join(d[k] or "?" for k in ("joint", "from", "to")),
+            ]
+        )
+    if (result["complete"] or d["size"]) and (
+        not d["size"] or numeric(d["size"]) is None or numeric(d["size"]) <= 0
+    ):
+        issues.append([level("size"), "Missing or invalid nominal size"])
     if branch and ctx.get("sample") and c.get("historicalBranchSize"):
         d["size"] = data.get(c["historicalBranchSize"]) or d["size"]
     out["Type"] = code
@@ -617,12 +625,33 @@ def apply(cfg, result, refs, context=None):
             reason=reason,
             message=c["messages"][reason],
             largest=largest,
+            createRequired=bool(branch and side == "to" and size and reason == "size"),
+            explanation=(
+                ("Manual selection" if manual else "Eligible material")
+                + " · "
+                + selected["issuer"]
+                + " · "
+                + selected.get("master", "")
+                + " · "
+                + selected["size"]
+                if selected
+                else str(len(items)) + " eligible · " + c["messages"][reason]
+            )
+            + " · Heat "
+            + (d[side + "Heat"] or "—")
+            + " · Spec "
+            + (d["spec"] or "—")
+            + " · "
+            + (d[side] or "—")
+            + " · "
+            + ("Header candidates" if header else "Size " + (size or "—")),
         )
         if not selected:
-            severity = (
-                c["severity"][reason] if result["complete"] is not False else "Info"
-            )
-            issues.append([severity, side.title() + " · " + c["messages"][reason]])
+            severity = level(reason)
+            message = c["messages"][reason]
+            if sides[side]["createRequired"]:
+                message += " · Verify physical entry and add confirmed header-size representation to EIDA and Material Master if missing"
+            issues.append([severity, side.title() + " · " + message])
     out["Pipe Size"] = size
     if branch and not size and result["complete"] is False:
         issues.append(["Info", "Unconfirmed header size. Output size is blank."])

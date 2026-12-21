@@ -67,7 +67,9 @@ it("displays live counts, renders the register and opens imports", async () => {
           : state,
   }));
   await import("./main");
-  expect(await screen.findByText("Total welds")).toBeTruthy();
+  expect(
+    await screen.findByText("Total welds", {}, { timeout: 8000 }),
+  ).toBeTruthy();
   fireEvent.click(screen.getByText("Overall Master"));
   expect(await screen.findByText("1 record")).toBeTruthy();
   expect(

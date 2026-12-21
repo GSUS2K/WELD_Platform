@@ -80,7 +80,9 @@ def fixture(name="F02B03", **changes):
         ("FILLET", "PIPE", "PIPE", "Branched", "FW"),
         ("FILLET", "PIPE", "OLET", "Branched", "FW"),
         ("FILLET", "OLET", "PIPE", "Unbranched", "FW"),
-        ("FILLET", "TEE", "PIPE", "Unbranched", "FW"),
+        ("FILLET", "TEE", "PIPE", "", "FW"),
+        ("FILLET", "PIPE", "WELDOLET", "Branched", "FW"),
+        ("FILLET", "SOCKOLET", "PIPE", "Unbranched", "FW"),
         ("FILLET", "", "PIPE", "", "FW"),
         ("BRANCH", "", "", "Branched", "FW"),
         ("BUTT", "", "", "Unbranched", "BW"),
@@ -109,9 +111,10 @@ def test_issuer_choice_and_sources(name):
     add(2, issuer="BETA")
     add(3)
     add(4, "to")
-    r = run()
+    assert run()["materialStatus"] == "Selection Required"
+    r = run({"links": {"material_from": {"id": 3, "revision": 1}}})
     assert r["materialStatus"] == "Match" and not blocked(r)
-    assert [i["id"] for i in r["sides"]["from"]["items"]] == [3, 2]
+    assert [i["id"] for i in r["sides"]["from"]["items"]] == [3, 2, 1]
     assert r["sides"]["from"]["selected"]["id"] == 3
     ctx = {"links": {"material_from": {"id": 2, "revision": 1}}}
     assert run(ctx)["sides"]["from"]["selected"]["id"] == 2
@@ -439,6 +442,20 @@ def test_combined_export_and_confirmation(api):
         dataset=ref.json(),
         keys={"Isometric No.": "f1", "Sheet No.": "f2", "Weld No.": "f3"},
     )
+    conflict = api.post(
+        "/api/references/import?kind=history&name=Conflict&description=scope&report_date=2025-01-02&confirm=true",
+        files={
+            "file": (
+                "conflict.xlsx",
+                write(["ISO", "Sheet", "Weld", "WPS"], [["D", "01", "AB02X", "wrong"]]),
+            )
+        },
+    )
+    assert conflict.is_success
+    rejected = api.post(
+        "/api/submission/1", json={**confirm, "dataset": conflict.json()}
+    )
+    assert rejected.status_code == 422 and "WPS" in rejected.text
     assert api.post("/api/submission/1", json=confirm).is_success
     body["revisions"] = {"1": 4, "2": 4}
     assert all(x["errors"] for x in api.post("/api/dispatch", json=body).json())
@@ -510,3 +527,22 @@ def test_repair_fields_and_sizes():
     assert run()["materialStatus"] == "Match"
     d["Pipe Size"] = "2"
     assert run()["sides"]["from"]["reason"] == "size"
+
+
+@pytest.mark.parametrize("package", ["F02B03", "F02B04"])
+def test_directional_branch_confirmation(package):
+    c, d, refs, add, run = fixture(package, **{"Incoming joint": "FILLET"})
+    add(1, size="6")
+    add(2, size="6", issuer="BETA")
+    add(3, "to", size="2")
+    assert run()["sides"]["from"]["reason"] == "choose" and not run()["headerSize"]
+    ctx = {"links": {"material_from": {"id": 1, "revision": 1}}}
+    assert run(ctx)["sides"]["to"]["createRequired"]
+    add(4, "to", size="6")
+    assert run(ctx)["sides"]["to"]["selected"]["id"] == 4
+    assert run(ctx)["originalSize"] == "2"
+    d["Date"] = "2025-02-29"
+    assert blocked(run(ctx))
+    d["Date"] = d["Welder 1"] = ""
+    c["unweldedSeverity"]["choose"] = "Warning"
+    assert ["Warning", "From · " + c["messages"]["choose"]] in run()["issues"]

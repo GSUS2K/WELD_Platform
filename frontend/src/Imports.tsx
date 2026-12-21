@@ -14,6 +14,10 @@ export default function Imports({
     [sheets, L] = useState<string[]>([]),
     [header, H] = useState("1"),
     [view, V] = useState<Obj>(),
+    [archive, Archive] = useState(!!restoreState?.archive),
+    [initial, Initial] = useState("Draft"),
+    [reason, Reason] = useState(""),
+    [reviewPage, Page] = useState(0),
     [kind, K] = useState("weld"),
     [mapping, A] = useState<Obj>({}),
     [args, Args] = useState<Obj>({}),
@@ -53,7 +57,17 @@ export default function Imports({
       if (step === 3)
         form.append(
           "options",
-          JSON.stringify({ kind, mapping, transforms, args, mode, historical }),
+          JSON.stringify({
+            kind,
+            mapping,
+            transforms: archive ? {} : transforms,
+            args: archive ? {} : args,
+            mode: archive ? "add" : mode,
+            historical,
+            archive,
+            initial,
+            reason,
+          }),
         );
       const res = await api(
         "import/" +
@@ -64,13 +78,40 @@ export default function Imports({
         form,
       );
       if (step === 1) {
-        S(res.sheets[0]);
+        const preferred =
+          (!archive &&
+            kind === "weld" &&
+            res.sheets.find(
+              (n) =>
+                n.trim().toLowerCase() === "master backup" && res.hasData?.[n],
+            )) ||
+          res.sheets[0];
+        S(preferred);
         Headers(res.headers);
-        H(String(res.headers?.[res.sheets[0]] || 1));
+        H(String(res.headers?.[preferred] || 1));
         L(res.sheets);
       }
       if (step === 2) {
-        V(res);
+        const profiles = Object.keys(cfg.formats || {}).filter((key) => {
+          const f = cfg.formats[key];
+          return (
+            !archive &&
+            f.kind === kind &&
+            f.sheet === sheet &&
+            String(f.header) === header &&
+            JSON.stringify(f.headers) === JSON.stringify(res.names) &&
+            cfg.profiles[key]
+          );
+        });
+        const matched = profiles.length === 1 ? profiles[0] : "";
+        V({ ...res, matched });
+        if (matched) {
+          A(cfg.profiles[matched]);
+          T(cfg.formats[matched].transforms || {});
+          Args(cfg.formats[matched].args || {});
+          D("");
+          return;
+        }
         T({});
         Args({});
         D("");
@@ -91,6 +132,7 @@ export default function Imports({
         );
       }
       if (step === 3) {
+        Page(0);
         R(res);
         C([]);
       }
@@ -114,13 +156,21 @@ export default function Imports({
           <>
             <div className="row flex-wrap">
               <select
-                value={kind}
+                value={archive ? "archive" : kind}
                 onChange={(e) => {
                   V(undefined);
-                  K(e.target.value);
+                  Archive(e.target.value === "archive");
+                  K(e.target.value === "archive" ? "weld" : e.target.value);
+                  D("");
+                  T({});
                 }}
               >
-                <option value="weld">Welds · Weekly or historical</option>
+                <option value="weld">Weekly welds</option>
+                {cfg.policy && (
+                  <option value="archive">
+                    Overall Master · Historical import
+                  </option>
+                )}
                 {!cfg.policy && (
                   <option value="material">Package material</option>
                 )}
@@ -183,6 +233,64 @@ export default function Imports({
             )}
             {view && (
               <>
+                {view.matched && (
+                  <p>
+                    Matching layout · {view.matched} · Check the suggested
+                    mapping before processing.
+                  </p>
+                )}
+                {archive && (
+                  <article className="stack">
+                    <h2>Historical Overall Master</h2>
+                    <p>
+                      Store original mapped values without current calculations.
+                      Existing records cannot be replaced. Use a verified
+                      external source for upload status.
+                    </p>
+                    <div className="row">
+                      <label>
+                        Default historical state
+                        <select
+                          value={initial}
+                          disabled={!!historical}
+                          onChange={(e) => Initial(e.target.value)}
+                        >
+                          <Options
+                            items={[
+                              "Draft",
+                              "Exported",
+                              "Uploaded to EIDA",
+                              "Accepted",
+                              "Rejected",
+                            ]}
+                          />
+                        </select>
+                      </label>
+                      <label>
+                        Source reference or reason
+                        <input
+                          required
+                          value={reason}
+                          onChange={(e) => Reason(e.target.value)}
+                        />
+                      </label>
+                    </div>
+                  </article>
+                )}
+                <p>
+                  Cached formula results only. Unmap columns to ignore them.
+                  Duplicate and blank headings show their Excel column letters.
+                </p>
+                {!!Object.keys(view.unavailable || {}).length && (
+                  <p className="error">
+                    Preview includes unavailable results. Recalculate and save
+                    in Excel or unmap the affected headings.{" "}
+                    {Object.values(view.unavailable)
+                      .flat()
+                      .slice(0, 8)
+                      .join(", ")}
+                  </p>
+                )}
                 <select
                   onChange={(e) => {
                     const name = e.target.value;
@@ -204,13 +312,13 @@ export default function Imports({
                     }
                     A(cfg.profiles[name]);
                     Args(profile?.args || {});
-                    T(profile?.transforms || {});
+                    T(archive ? {} : profile?.transforms || {});
                   }}
                 >
                   <option value="">Load saved mapping</option>
                   <Options items={Object.keys(cfg.profiles)} />
                 </select>
-                {kind === "weld" && cfg.processing && (
+                {!archive && kind === "weld" && cfg.processing && (
                   <article className="stack">
                     <h3>Weekly source fields</h3>
                     <p>
@@ -248,7 +356,7 @@ export default function Imports({
                     <tr>
                       <th>Destination</th>
                       <th>Source heading</th>
-                      <th>Transform</th>
+                      <th>{archive ? "Import method" : "Transform"}</th>
                       <th>First row</th>
                     </tr>
                   </thead>
@@ -278,7 +386,8 @@ export default function Imports({
                         </td>
                         <td>
                           <select
-                            value={transforms[c.name] || ""}
+                            disabled={archive}
+                            value={archive ? "" : transforms[c.name] || ""}
                             onChange={(e) =>
                               T({ ...transforms, [c.name]: e.target.value })
                             }
@@ -360,12 +469,16 @@ export default function Imports({
                   </tbody>
                 </table>
                 <div className="row flex-wrap">
-                  <select value={mode} onChange={(e) => U(e.target.value)}>
+                  <select
+                    disabled={archive}
+                    value={archive ? "add" : mode}
+                    onChange={(e) => U(e.target.value)}
+                  >
                     <option value="both">Add and update</option>
                     <option value="add">Add only</option>
                     <option value="update">Update only</option>
                   </select>
-                  {kind === "weld" && (
+                  {kind === "weld" && (archive || !cfg.policy) && (
                     <label>
                       Verified historical workflow only · never map the EIDA
                       upload default
@@ -409,7 +522,10 @@ export default function Imports({
                       Save mapping
                     </B>
                   )}
-                  <B disabled={busy} onClick={() => upload(3)}>
+                  <B
+                    disabled={busy || (archive && !reason.trim())}
+                    onClick={() => upload(3)}
+                  >
                     Stage for review
                   </B>
                 </div>
@@ -453,7 +569,10 @@ export default function Imports({
               <select
                 aria-label="Review filter"
                 value={result}
-                onChange={(e) => filterResult(e.target.value)}
+                onChange={(e) => {
+                  Page(0);
+                  filterResult(e.target.value);
+                }}
               >
                 <Options
                   items={[
@@ -483,6 +602,21 @@ export default function Imports({
               </B>
             </div>
             <p>
+              <B
+                variant="ghost"
+                disabled={!reviewPage}
+                onClick={() => Page(reviewPage - 1)}
+              >
+                Previous
+              </B>{" "}
+              Page {reviewPage + 1}{" "}
+              <B
+                variant="ghost"
+                disabled={(reviewPage + 1) * 50 >= visibleRows.length}
+                onClick={() => Page(reviewPage + 1)}
+              >
+                Next
+              </B>
               Approval applies to the whole batch, including hidden rows. Amber
               values changed. {selected.length} selected.
             </p>
@@ -497,154 +631,160 @@ export default function Imports({
                   </tr>
                 </thead>
                 <tbody>
-                  {visibleRows.map((x) => (
-                    <tr key={x.line}>
-                      <td>
-                        <input
-                          type="checkbox"
-                          disabled={!!x.error}
-                          checked={selected.includes(x.line)}
-                          onChange={(e) =>
-                            C(
-                              e.target.checked
-                                ? [...selected, x.line]
-                                : selected.filter((n) => n !== x.line),
-                            )
-                          }
-                        />{" "}
-                        {x.line}
-                      </td>
-                      <td>
-                        {badge(x.error || x.action)}
-                        {x.outside && (
-                          <p>
-                            Possible match in another package. Review Overall
-                            Master separately.
-                          </p>
-                        )}
-                        {x.matches?.map((m) => (
-                          <details key={m.id}>
-                            <summary>
-                              Weld #{m.id} · {m.status} · v{m.revision}
-                            </summary>
-                            {Object.keys(m.data)
-                              .filter((k) => m.data[k] !== x.after[k])
-                              .map((k) => (
-                                <div key={k}>
-                                  {k} · {m.data[k] || "—"} → {x.after[k] || "—"}
-                                </div>
-                              ))}
-                          </details>
-                        ))}
-                        {[
-                          "Duplicate provisional key",
-                          "Incomplete provisional key",
-                          "Compare possible matches",
-                        ].includes(x.error) &&
-                          me.permissions.includes("review") && (
-                            <select
-                              disabled={busy}
-                              aria-label="Resolve match"
-                              value=""
-                              onChange={(e) => {
-                                const target = e.target.value;
-                                if (target)
-                                  run(
-                                    async () =>
-                                      R(
-                                        await api(
-                                          "resolve/" +
-                                            batch.id +
-                                            "?line=" +
-                                            x.line +
-                                            "&target=" +
-                                            target,
-                                          {},
-                                        ),
-                                      ),
-                                    false,
-                                  );
-                              }}
-                            >
-                              <option value="">Choose for preview</option>
-                              <option value="0">Keep separate</option>
-                              {x.matches
-                                .filter((m) => !m.locked)
-                                .map((m) => (
-                                  <option key={m.id} value={m.id}>
-                                    Revise Weld #{m.id}
-                                  </option>
-                                ))}
-                            </select>
+                  {visibleRows
+                    .slice(reviewPage * 50, reviewPage * 50 + 50)
+                    .map((x) => (
+                      <tr key={x.line}>
+                        <td>
+                          <input
+                            type="checkbox"
+                            disabled={!!x.error}
+                            checked={selected.includes(x.line)}
+                            onChange={(e) =>
+                              C(
+                                e.target.checked
+                                  ? [...selected, x.line]
+                                  : selected.filter((n) => n !== x.line),
+                              )
+                            }
+                          />{" "}
+                          {x.line}
+                        </td>
+                        <td>
+                          {badge(x.error || x.action)}
+                          {x.unavailable && (
+                            <p>Unavailable · {x.unavailable.join(", ")}</p>
                           )}
-                        {x.choice != null && (
-                          <p>
-                            {x.choice
-                              ? "Target Weld #" + x.choice
-                              : "Separate record"}
-                          </p>
-                        )}
-                        {x.revisionConflict && (
-                          <p>Drawing revision changed · verify identity</p>
-                        )}
-                        {x.drawing && (
-                          <p>
-                            ISO · {x.drawing.method} · {x.drawing.report.date}{" "}
-                            {x.drawing.report.scope}
-                          </p>
-                        )}
-                        {x.materialStatus && badge(x.materialStatus)}
-                        {x.newlyComplete && <div>Newly completed</div>}
-                      </td>
-                      <td>
-                        <details>
-                          <summary>Source and EIDA preview</summary>
-                          <pre>
-                            {JSON.stringify(
-                              { original: x.raw, output: x.upload },
-                              null,
-                              2,
-                            )}
-                          </pre>
-                        </details>
-                        {Object.keys(x.after)
-                          .filter(
-                            (k) =>
-                              x.after[k] || x.before[k] || x.processed?.[k],
-                          )
-                          .map((k) => (
-                            <div className="compare" key={k}>
-                              <span>{k}</span>
-                              <span>{x.before[k] ?? "—"}</span>
-                              <span>→</span>
-                              <b
-                                className={
-                                  x.before[k] !== x.after[k] ? "changed" : ""
-                                }
-                              >
-                                {x.after[k] || "(blank)"}{" "}
-                                {x.processed &&
-                                  x.processed[k] !== x.after[k] &&
-                                  " · calculated " + x.processed[k]}
-                              </b>
-                            </div>
+                          {x.outside && (
+                            <p>
+                              Possible match in another package. Review Overall
+                              Master separately.
+                            </p>
+                          )}
+                          {x.matches?.map((m) => (
+                            <details key={m.id}>
+                              <summary>
+                                Weld #{m.id} · {m.status} · v{m.revision}
+                              </summary>
+                              {Object.keys(m.data)
+                                .filter((k) => m.data[k] !== x.after[k])
+                                .map((k) => (
+                                  <div key={k}>
+                                    {k} · {m.data[k] || "—"} →{" "}
+                                    {x.after[k] || "—"}
+                                  </div>
+                                ))}
+                            </details>
                           ))}
-                        <div className="compare">
-                          <span>Status</span>
-                          <span>{x.previous || "—"}</span>
-                          <span>→</span>
-                          {badge(x.status)}
-                        </div>
-                      </td>
-                      <td>
-                        {x.issues.map(([l, m], i) => (
-                          <p key={i}>
-                            {l} · {m}
-                          </p>
-                        ))}
-                      </td>
-                    </tr>
-                  ))}
+                          {[
+                            "Duplicate provisional key",
+                            "Incomplete provisional key",
+                            "Compare possible matches",
+                          ].includes(x.error) &&
+                            me.permissions.includes("review") && (
+                              <select
+                                disabled={busy}
+                                aria-label="Resolve match"
+                                value=""
+                                onChange={(e) => {
+                                  const target = e.target.value;
+                                  if (target)
+                                    run(
+                                      async () =>
+                                        R(
+                                          await api(
+                                            "resolve/" +
+                                              batch.id +
+                                              "?line=" +
+                                              x.line +
+                                              "&target=" +
+                                              target,
+                                            {},
+                                          ),
+                                        ),
+                                      false,
+                                    );
+                                }}
+                              >
+                                <option value="">Choose for preview</option>
+                                <option value="0">Keep separate</option>
+                                {x.matches
+                                  .filter((m) => !m.locked)
+                                  .map((m) => (
+                                    <option key={m.id} value={m.id}>
+                                      Revise Weld #{m.id}
+                                    </option>
+                                  ))}
+                              </select>
+                            )}
+                          {x.choice != null && (
+                            <p>
+                              {x.choice
+                                ? "Target Weld #" + x.choice
+                                : "Separate record"}
+                            </p>
+                          )}
+                          {x.revisionConflict && (
+                            <p>Drawing revision changed · verify identity</p>
+                          )}
+                          {x.drawing && (
+                            <p>
+                              ISO · {x.drawing.method} · {x.drawing.report.date}{" "}
+                              {x.drawing.report.scope}
+                            </p>
+                          )}
+                          {x.materialStatus && badge(x.materialStatus)}
+                          {x.newlyComplete && <div>Newly completed</div>}
+                        </td>
+                        <td>
+                          <details>
+                            <summary>Source and EIDA preview</summary>
+                            <pre>
+                              {JSON.stringify(
+                                { original: x.raw, output: x.upload },
+                                null,
+                                2,
+                              )}
+                            </pre>
+                          </details>
+                          {Object.keys(x.after)
+                            .filter(
+                              (k) =>
+                                x.after[k] || x.before[k] || x.processed?.[k],
+                            )
+                            .map((k) => (
+                              <div className="compare" key={k}>
+                                <span>{k}</span>
+                                <span>{x.before[k] ?? "—"}</span>
+                                <span>→</span>
+                                <b
+                                  className={
+                                    x.before[k] !== x.after[k] ? "changed" : ""
+                                  }
+                                >
+                                  {x.after[k] || "(blank)"}{" "}
+                                  {x.processed &&
+                                    x.processed[k] !== x.after[k] &&
+                                    " · calculated " + x.processed[k]}
+                                </b>
+                              </div>
+                            ))}
+                          <div className="compare">
+                            <span>Status</span>
+                            <span>{x.previous || "—"}</span>
+                            <span>→</span>
+                            {badge(x.status)}
+                          </div>
+                        </td>
+                        <td>
+                          {x.issues.map(([l, m], i) => (
+                            <p key={i}>
+                              {l} · {m}
+                            </p>
+                          ))}
+                        </td>
+                      </tr>
+                    ))}
                 </tbody>
               </table>
             </div>
@@ -698,6 +838,7 @@ export default function Imports({
                       )
                     )
                       return;
+                    Page(0);
                     R(await api("batch/" + b.id));
                     filterResult("All rows");
                     C([]);

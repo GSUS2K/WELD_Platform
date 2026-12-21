@@ -176,6 +176,11 @@ def create(s: DB, request: Request, c: Name):
         log(s, u, "Project created", name=c.name)
         return
     cfg = package(s, u, c.copy_id).config if c.copy_id else Config().model_dump()
+    if c.copy_id and cfg.get("processing"):
+        from copy import deepcopy
+
+        cfg = deepcopy(cfg)
+        cfg["processing"]["checks"].update(iso=0, drawing=0)
     p = Package(project=c.project, name=c.name, config=cfg)
     s.add(p)
     s.flush()
@@ -344,6 +349,11 @@ def preview_defaults(s: DB, request: Request, id: int):
 
 
 class Options(BaseModel):
+    archive: bool = False
+    initial: Literal[
+        "Draft", "Exported", "Uploaded to EIDA", "Accepted", "Rejected"
+    ] = "Draft"
+    reason: str = Field(default="", max_length=500)
     kind: Literal["weld", "material"] = "weld"
     mode: Literal["add", "update", "both"] = "both"
     mapping: dict[str, str]
@@ -376,9 +386,14 @@ def upload(
                 check(sum(i.file_size for i in z.infolist()) < 100000000, "Too large")
             book = load_workbook(BytesIO(raw), read_only=True, keep_links=False)
             guesses = {}
+            populated = {}
             for ws in book.worksheets:
                 rows = ws.iter_rows(
                     max_row=30, max_col=min(500, ws.max_column or 100), values_only=True
+                )
+                rows = list(rows)
+                populated[ws.title] = (
+                    sum(any(v is not None for v in row) for row in rows) > 1
                 )
                 guesses[ws.title] = max(
                     enumerate(rows, 1),
@@ -387,9 +402,9 @@ def upload(
                     ),
                     default=(1, None),
                 )[0]
-            return {"sheets": book.sheetnames, "headers": guesses}
+            return {"sheets": book.sheetnames, "headers": guesses, "hasData": populated}
         except Exception:
-            check(False, "Choose a valid XLSX workbook under 20 MB")
+            check(False, "Choose a valid XLSX or XLSM workbook under 20 MB")
     view = read(raw, sheet, header, not options)
     if not options:
         return view
@@ -408,6 +423,23 @@ def upload(
         "Use a separate verified workflow field, not EIDA Status",
     )
     check(not o.historical or o.kind == "weld", "Status applies only to welds")
+    if p.config.get("policy") and o.historical:
+        check(
+            o.archive,
+            "Use Overall Master historical import for historical workflow states",
+        )
+    if o.archive:
+        check(
+            o.kind == "weld"
+            and p.config.get("policy")
+            and o.mode == "add"
+            and o.reason.strip(),
+            "Historical imports require add-only mode and a source reference",
+        )
+        check(
+            not any(o.transforms.values()),
+            "Archive the original mapped values without transformations",
+        )
     rows = compare(
         s,
         p,
@@ -419,7 +451,42 @@ def upload(
         o.mode,
         o.args,
         u,
+        archive=o.archive,
+        initial=o.initial,
     )
+    used = {
+        key
+        for f, key in o.mapping.items()
+        if key and o.transforms.get(f) not in ["blank", "fixed", "manual", "expression"]
+    }
+    if o.historical:
+        used.add(o.historical)
+    if "expression" in o.transforms.values():
+        for f, op in o.transforms.items():
+            if op == "expression":
+                import ast
+
+                try:
+                    for node in ast.walk(ast.parse(o.args.get(f, ""), mode="eval")):
+                        if (
+                            isinstance(node, ast.Call)
+                            and getattr(node.func, "id", None) == "FIELD"
+                            and node.args
+                            and isinstance(node.args[0], ast.Constant)
+                        ):
+                            used.add(node.args[0].value)
+                except SyntaxError:
+                    check(False, "Invalid expression")
+    for row in rows:
+        missing = view["unavailable"].get(row["line"], [])
+        if missing:
+            row["unavailable"] = missing
+            if used.intersection(missing):
+                row["error"] = "Unavailable formula result · " + ", ".join(
+                    sorted(used.intersection(missing))
+                )
+            elif not any(row["raw"].values()):
+                row["error"] = "Empty row with unavailable formula results"
     check(rows, "No data rows")
     b = Batch(
         package=id,
@@ -466,7 +533,10 @@ def resolve(s: DB, request: Request, id: int, line: int, target: int):
         ),
         "Not a pending conflict",
     )
-    check(not target or target in x["candidates"], "Select a listed record")
+    check(
+        not target or not o.get("archive") and target in x["candidates"],
+        "Historical imports cannot replace records",
+    )
     row = compare(
         s,
         p,
@@ -479,6 +549,8 @@ def resolve(s: DB, request: Request, id: int, line: int, target: int):
         o.get("args"),
         u,
         {line: target},
+        o.get("archive", False),
+        o.get("initial", "Draft"),
     )[0]
     check(not row["error"], row["error"] or "Cannot resolve")
     check(
@@ -542,7 +614,11 @@ def review(
                     "Matches changed. Preview again.",
                     409,
                 )
-            if p.config.get("processing") and b.settings["kind"] == "weld":
+            if (
+                p.config.get("processing")
+                and b.settings["kind"] == "weld"
+                and not b.settings.get("archive")
+            ):
                 from processing import enrich
 
                 prior = existing.get(x["key"])

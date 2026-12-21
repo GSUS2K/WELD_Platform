@@ -2,6 +2,7 @@ import { ProcessingSettings } from "./Processing";
 import { useState } from "react";
 import { useUnsaved, api, B, Options, date, type Obj } from "./ui";
 export default function Configure({ p, page, run, db, K, J, events }: Obj) {
+  const [incoming, Incoming] = useState<any>(null);
   const [preview, Preview] = useState<any>(null);
   const [cfg, setConfig] = useState<Obj>(p?.config || {}),
     [kind, Kd] = useState("weld"),
@@ -115,15 +116,66 @@ export default function Configure({ p, page, run, db, K, J, events }: Obj) {
               accept=".json"
               onChange={(e) => {
                 const file = e.target.files?.[0];
-                if (file && confirm("Replace current configuration from file?"))
-                  run(async () =>
-                    api(
-                      "config/" + p.id + "?version=" + p.version,
-                      JSON.parse(await file.text()),
-                    ),
-                  );
+                e.target.value = "";
+                Incoming(null);
+                if (file)
+                  run(async () => {
+                    const c = JSON.parse(await file.text());
+                    await api("test?package_id=" + p.id, { c, data: {} });
+                    Incoming({
+                      c,
+                      id: p.id,
+                      version: p.version,
+                      name: file.name,
+                    });
+                  }, false);
               }}
             />
+            {incoming?.id === p.id && incoming.version === p.version && (
+              <section className="stack">
+                <h3>Review {incoming.name}</h3>
+                {Array.from(
+                  new Set([
+                    ...Object.keys(p.config),
+                    ...Object.keys(incoming.c),
+                  ]),
+                )
+                  .filter(
+                    (k) =>
+                      JSON.stringify(p.config[k]) !==
+                      JSON.stringify(incoming.c[k]),
+                  )
+                  .map((k) => (
+                    <details key={k}>
+                      <summary>{k}</summary>
+                      <pre>
+                        {JSON.stringify(
+                          { current: p.config[k], incoming: incoming.c[k] },
+                          null,
+                          2,
+                        )}
+                      </pre>
+                    </details>
+                  ))}
+                <div className="row">
+                  <B
+                    onClick={() => {
+                      if (
+                        confirm(
+                          "Publish this profile as a new version and revalidate affected records?",
+                        )
+                      )
+                        save(incoming.c);
+                    }}
+                  >
+                    Publish version
+                  </B>
+                  <B variant="outline" onClick={() => Incoming(null)}>
+                    Cancel
+                  </B>
+                </div>
+              </section>
+            )}
             {events
               .filter(
                 (x) =>
@@ -778,6 +830,8 @@ function PolicyPanel({ cfg, fields, set, designs, packageId }: Obj) {
         ))}
       </div>
       {Object.entries({
+        normalizeSheet:
+          "Use 1/3 for numeric sheet references like 1 of 3 when matching and exporting",
         fallback: "Copy first welder into a blank second field",
         reverseFallback: "Copy second welder into a blank first field",
         checkWelding: "Flag inconsistent welding information",

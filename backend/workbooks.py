@@ -27,11 +27,15 @@ def read(raw, sheet="", header=1, preview=False):
             "Split large sheets before import",
         )
 
+        from openpyxl.utils import get_column_letter
+        from collections import Counter
+
+        cached = load_workbook(
+            BytesIO(raw), read_only=True, data_only=True, keep_links=False
+        )
+        values_ws = cached[ws.title]
+
         def value(c):
-            check(
-                c.data_type not in ["f", "e"],
-                "Supply values only. Formulas or Excel errors found.",
-            )
             v = c.value
             if v is None:
                 return ""
@@ -43,31 +47,60 @@ def read(raw, sheet="", header=1, preview=False):
                 return v.date().isoformat() if hasattr(v, "date") else v.isoformat()
             return v.isoformat() if hasattr(v, "isoformat") else str(v)
 
-        rows = ws.iter_rows(min_row=header, max_row=header + 5 if preview else None)
-        names = [value(c) for c in next(rows)]
-        while names and not names[-1]:
-            names.pop()
-        check(
-            names and all(names) and len(names) == len(set(names)),
-            "Choose a row with unique nonempty headings",
-        )
+        options = dict(min_row=header, max_row=header + 5 if preview else None)
+        pairs = zip(ws.iter_rows(**options), values_ws.iter_rows(**options))
+        original, head = next(pairs)
+        labels = [value(c) if c.data_type != "e" else "" for c in head]
+        counts = Counter(labels)
+        names = []
+        for i, label in enumerate(labels, 1):
+            column = get_column_letter(i)
+            name = (
+                label
+                if label.strip() and counts[label] == 1
+                else f"[{column}] {label.strip() or 'Untitled'}"
+            )
+            while name in names or name != label and name in labels:
+                name = "[" + column + "] " + name
+            names.append(name)
+        check(names, "No columns found")
         data = []
-        for i, row in enumerate(rows, header + 1):
-            vals = list(map(value, row))
-            if not any(vals):
-                continue
-            check(not any(vals[len(names) :]), "Values without column headers")
-            data.append((i, dict(zip(names, vals))))
-        return dict(sheets=book.sheetnames, sheet=ws.title, names=names, rows=data)
+        unavailable = {}
+        formula_count = 0
+        for i, (src, row) in enumerate(pairs, header + 1):
+            missing = []
+            vals = {}
+            for j, (cell, c) in enumerate(zip(src, row)):
+                if cell.data_type == "f":
+                    formula_count += 1
+                if c.data_type == "e" or cell.data_type == "f" and c.value is None:
+                    missing.append(names[j])
+                    vals[names[j]] = ""
+                elif c.value is not None:
+                    vals[names[j]] = value(c)
+            if missing:
+                unavailable[i] = missing
+            if missing or any(vals.values()):
+                data.append((i, {k: vals.get(k, "") for k in names}))
+        cached.close()
+        book.close()
+        return dict(
+            sheets=book.sheetnames,
+            sheet=ws.title,
+            names=names,
+            rows=data,
+            unavailable=unavailable,
+            formulas=formula_count,
+        )
     except (KeyError, ValueError, StopIteration):
         check(False, "Check worksheet and header row")
     except Exception as e:
         if hasattr(e, "status_code"):
             raise
-        check(False, "Cannot read this XLSX file")
+        check(False, "Cannot read this XLSX or XLSM file")
 
 
-def write(headings, rows, types=()):
+def write(headings, rows, types=(), eida=False):
     frame = pd.DataFrame(rows, columns=headings, dtype=object)
     book = Workbook()
     ws = book.active
@@ -77,6 +110,18 @@ def write(headings, rows, types=()):
             check(len(str(v)) <= 32767, "Excel cell too long")
             cell = ws.cell(i, j, str(v))
             cell.data_type = "s"
+            if eida and i > 1:
+                from datetime import date
+
+                heading = headings[j - 1]
+                if heading in ("Date", "QCR Date", "QAR Date"):
+                    cell.number_format = "mm-dd-yy"
+                    if v and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", str(v)):
+                        try:
+                            cell.value = date.fromisoformat(str(v))
+                        except ValueError:
+                            check(False, "Invalid EIDA date in " + heading)
+                continue
             if i > 1 and v and j <= len(types):
                 if types[j - 1] == "Number":
                     cell.value = float(v)
