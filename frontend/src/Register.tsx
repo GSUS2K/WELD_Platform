@@ -38,6 +38,7 @@ export default function Register({
   q,
   run,
   compact,
+  density,
   dark,
   go,
   E,
@@ -107,9 +108,13 @@ export default function Register({
     [redo, Y] = useState<Obj[]>([]);
   const kind = page === 5 ? "material" : "weld";
   const [facet, setFacet] = useState(restoreState?.facet || "");
+  const [full, Full] = useState(false);
   function include(r) {
     const errors = r.issues.some((issue) => issue[0] === "Error");
     switch (facet) {
+      case "Branched":
+      case "Unbranched":
+        return r.context?.category === facet;
       case "Completed":
         return r.complete === true;
       case "Pending completion":
@@ -121,7 +126,10 @@ export default function Register({
       case "Needs correction":
         return errors;
       case "Multiple material candidates":
-        return r.candidates?.length > 1 && !r.choice;
+        return (
+          r.materialStatus === "Selection Required" ||
+          (r.candidates?.length > 1 && !r.choice)
+        );
       default:
         return true;
     }
@@ -149,6 +157,7 @@ export default function Register({
   const pack = (r) => db.packages.find((y) => y.id === r.package);
   const can = (r, k) =>
     editable &&
+    !(r.sides && ["Material Desc (From)", "Material Desc (To)"].includes(k)) &&
     pack(r).config[kind].some((c) => c.name === k && c.editable && !c.key) &&
     !(
       kind === "weld" &&
@@ -259,7 +268,9 @@ export default function Register({
           ]
         : []),
       ...fields.map((k) => ({
-        headerName: k,
+        headerName:
+          configs.flatMap((p) => p.config[kind]).find((c) => c.name === k)
+            ?.label || k,
         colId: "d:" + k,
         valueGetter: ({ data: r }) => r.data[k],
         editable: ({ data: r }) => can(r, k),
@@ -335,12 +346,42 @@ export default function Register({
   }, [project, pkg, inspected, filter, facet]);
   return (
     <>
-      <div className={"registerLayout " + (currentRow ? "split" : "")}>
+      <div
+        className={
+          "registerLayout " +
+          (full ? "expanded " : "") +
+          (currentRow ? "split" : "")
+        }
+      >
         <article
           className="gridbox"
           data-ag-theme-mode={dark ? "dark" : "light"}
         >
           <div className="row toolbar flex-wrap">
+            {page === 4 && (
+              <select
+                aria-label="Processing view"
+                value={facet}
+                onChange={(e) => {
+                  setFacet(e.target.value);
+                  grid.current?.api.deselectAll();
+                }}
+              >
+                <option value="">All records</option>
+                <Options
+                  items={[
+                    "Unbranched",
+                    "Branched",
+                    "Needs correction",
+                    "Completed",
+                    "Approved & clear",
+                  ]}
+                />
+              </select>
+            )}
+            <button className="link" onClick={() => Full(!full)}>
+              {full ? "Exit full screen" : "Full screen"}
+            </button>
             {facet && facet !== "Total welds" && (
               <button
                 className="badge teal"
@@ -510,7 +551,7 @@ export default function Register({
             <AgGridReact
               ref={grid}
               theme={theme}
-              rowHeight={compact ? 31 : 43}
+              rowHeight={density === "Comfortable" ? 49 : compact ? 31 : 39}
               headerHeight={39}
               rowData={data}
               getRowId={(x) => String(x.data.id)}
@@ -590,7 +631,7 @@ export default function Register({
         </article>
         {currentRow && (
           <Inspector
-            {...{ db, events, star, bookmarks }}
+            {...{ db, events, star, bookmarks, run, me, changes }}
             r={currentRow}
             close={() => inspect(0)}
             open={() => T(currentRow)}
@@ -719,7 +760,14 @@ export default function Register({
                 </p>
                 <B
                   disabled={busy}
-                  onClick={() => submit("edit", revisions, { changes: edits })}
+                  onClick={() => {
+                    const reason = prompt(
+                      "Reason for these changes (optional)",
+                      "",
+                    );
+                    if (reason !== null)
+                      submit("edit", revisions, { changes: edits, reason });
+                  }}
                 >
                   Confirm edits
                 </B>
@@ -728,7 +776,13 @@ export default function Register({
             {modal === "Update status" && (
               <>
                 <select value={status} onChange={(e) => U(e.target.value)}>
-                  <Options items={me.statuses} />
+                  <Options
+                    items={me.statuses.filter(
+                      (x) =>
+                        !active.config.processing ||
+                        !["Uploaded to EIDA", "Exported"].includes(x),
+                    )}
+                  />
                 </select>
                 <p>
                   Confirm this status for {selected.length} selected records.
@@ -780,7 +834,11 @@ export default function Register({
                       {selected.slice(0, 30).map((r) => (
                         <tr key={r.id}>
                           {map.map(([h, k]) => (
-                            <td key={h}>{r.data[k]}</td>
+                            <td key={h}>
+                              {format === "eida" && r.upload
+                                ? r.upload[h]
+                                : r.data[k]}
+                            </td>
                           ))}
                           {format === "master" && (
                             <>
@@ -795,10 +853,15 @@ export default function Register({
                 </div>
                 <p>
                   First 30 rows shown. Blocking errors prevent export. EIDA
-                  exports mark Approved records as Exported only.
+                  exports mark Approved records as Exported only. Samples are
+                  preview only for EIDA.
                 </p>
                 <B
-                  disabled={busy}
+                  disabled={
+                    busy ||
+                    (format === "eida" &&
+                      selected.some((x) => x.context?.sample))
+                  }
                   onClick={() => submit(format, selected, { filename: file })}
                 >
                   Export {selected.length} records
@@ -810,12 +873,37 @@ export default function Register({
       )}
       {detail && (
         <Modal
-          title={"Record #" + detail.id + " · Revision " + detail.revision}
+          title={
+            (detail.kind === "weld" ? "Weld ID #" : "Record #") +
+            detail.id +
+            " · Revision " +
+            detail.revision
+          }
           close={() => T(null)}
         >
           {error && <div className="error">{error}</div>}
           <div className="stack">
             {badge(detail.status)}
+            {detail.upload && "Visual" in detail.upload && (
+              <details open>
+                <summary>
+                  EIDA output ·{" "}
+                  {detail.complete === true
+                    ? "Welded"
+                    : detail.complete === false
+                      ? "Unwelded"
+                      : "Completion unresolved"}
+                </summary>
+                <p>
+                  Visual · {detail.upload.Visual || "(blank)"}　Status ·{" "}
+                  {detail.upload.Status || "(blank)"}　Comments ·{" "}
+                  {detail.upload.Comments || "(blank)"}
+                </p>
+                <small>
+                  Output values do not confirm an upload or client acceptance.
+                </small>
+              </details>
+            )}
             <table>
               <thead>
                 <tr>

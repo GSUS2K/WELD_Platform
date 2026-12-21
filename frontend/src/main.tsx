@@ -31,17 +31,32 @@ import {
 import "@fontsource-variable/inter";
 import "./style.css";
 import { api, B, Modal, type Obj } from "./ui";
+import {
+  Catalog,
+  Reports,
+  Reconcile,
+  Navigation,
+  DashboardWidgets,
+} from "./Catalog";
+import {
+  BookOpen,
+  Files,
+  ChartColumn,
+  GitCompare,
+  SlidersHorizontal,
+} from "lucide-react";
 import Access, { Brand, FullName } from "./Access";
 import { Explorer, Dashboard, ActivityList, labelFor } from "./Workspace";
 import Imports from "./Imports";
+import Dispatch from "./Dispatch";
 import Configure from "./Configure";
 const Register = lazy(() => import("./Register"));
-const pages = [
+const defaultPages = [
   "Dashboard",
   "Projects & Packages",
   "Overall Master",
   "Weekly Imports",
-  "Weld Records",
+  "Weld Workspace",
   "Material Master",
   "Column Manager",
   "Mapping Manager",
@@ -51,8 +66,14 @@ const pages = [
   "Activity & Audit History",
   "User Management",
   "Settings",
+  "ISO Master",
+  "EIDA Records",
+  "Reference registers",
+  "Reports",
+  "Reconciliation",
+  "Module library",
 ];
-const icons = [
+const defaultIcons = [
   LayoutDashboard,
   FolderKanban,
   Database,
@@ -67,10 +88,16 @@ const icons = [
   History,
   Users,
   Settings,
+  BookOpen,
+  Files,
+  Database,
+  ChartColumn,
+  GitCompare,
+  SlidersHorizontal,
 ];
 const registers = [2, 4, 5, 9, 10];
-const cross = [0, 1, 2, 11, 12, 13];
-const adminPages = [1, 6, 7, 8, 12];
+const cross = [0, 1, 2, 11, 12, 13, 15, 16, 17, 18, 19];
+const adminPages = [1, 6, 7, 8, 12, 19];
 function useLocal<T>(key: string, initial: T) {
   const [value, set] = useState<T>(() => {
     try {
@@ -160,11 +187,32 @@ function Shell({
       .querySelector(".worktabs .current")
       ?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
   }, [page]);
+  if (!db.datasets || !db.designs) db = { datasets: [], designs: [], ...db };
+  const defaults = [
+    0, 4, 2, 5, 14, 15, 10, 1, 17, 18, 16, 13, 3, 9, 6, 7, 8, 11, 12, 19,
+  ].map((id) => ({ id, icon: id, title: defaultPages[id] }));
+  const custom =
+    db.designs.find((d) => d.kind === "navigation")?.body.items || [];
+  const menu = [
+    ...custom,
+    ...defaults.filter((m) => !custom.some((c) => c.id === m.id)),
+  ];
+  const pages = defaultPages.map(
+    (title, id) => menu.find((m) => m.id === id)?.title || title,
+  );
+  const icons = defaultIcons.map(
+    (icon, id) => defaultIcons[menu.find((m) => m.id === id)?.icon] || icon,
+  );
   const prefix = "wa." + me.name + ".";
   const [tree, toggle] = useLocal(prefix + "tree", innerWidth >= 1120),
     [bookmarks, pin] = useLocal<number[]>(prefix + "favorites", []),
     [recent, remember] = useLocal<number[]>(prefix + "recent", []),
     [searches, save] = useLocal<Obj[]>(prefix + "searches", []);
+  const [density, Density] = useLocal(
+    prefix + "density",
+    compact ? "Compact" : "Standard",
+  );
+  const [accent, Accent] = useLocal(prefix + "accent", "Teal");
   const admin = me.permissions.includes("admin");
   const q = queries[page] || "";
   function setQuery(value: string) {
@@ -300,6 +348,7 @@ function Shell({
     run,
     E,
     compact,
+    density,
     dark,
     scoped,
     K,
@@ -330,12 +379,28 @@ function Shell({
           )
           .slice(0, 40)
       : [];
-  const modules = pages
-    .map((title, i) => ({ title, i, Icon: icons[i] }))
-    .filter((x) => admin || !adminPages.includes(x.i));
+  const modules = menu
+    .filter(
+      (m) =>
+        (!m.hidden || [0, 13].includes(m.id)) &&
+        (admin || !adminPages.includes(m.id)),
+    )
+    .map((m) => ({
+      title: m.title,
+      i: m.id,
+      Icon: icons[m.id],
+      description: m.description,
+    }));
+  const primary = modules.filter(
+    (m) => ![3, 6, 7, 8, 9, 11, 12, 19].includes(m.i),
+  );
+  const tools = modules.filter((m) => [6, 7, 8, 11, 12, 19].includes(m.i));
+  function openReport(body) {
+    if (go(17, true)) view({ report: body, time: Date.now() });
+  }
   const Icon = icons[page];
   return (
-    <div className="shell">
+    <div className={"shell accent" + accent}>
       <header>
         <button
           title="All applications"
@@ -393,12 +458,12 @@ function Shell({
           >
             {tree ? <PanelLeftClose /> : <PanelLeft />}
           </button>
-          {modules.map(({ title, i, Icon }) => (
+          {primary.map(({ title, i, Icon, description }) => (
             <button
               key={i}
               className={page === i ? "active" : ""}
               onClick={() => go(i)}
-              title={title}
+              title={description ? title + " · " + description : title}
               aria-label={title}
             >
               <Icon />
@@ -492,6 +557,19 @@ function Shell({
             <div className="row heading">
               <Icon />
               <h1>{pages[page]}</h1>
+              {page === 4 && (
+                <>
+                  <button className="link" onClick={() => go(3)}>
+                    Weekly Imports
+                  </button>
+                  <button className="link" onClick={() => go(9)}>
+                    Exceptions
+                  </button>
+                </>
+              )}
+              {rows.some((r) => r.context?.sample) && (
+                <span className="badge amber">Workbook sample</span>
+              )}
               <div className="grow" />
               {(registers.includes(page) || page === 11) && (
                 <div className="filter">
@@ -505,43 +583,118 @@ function Shell({
                   />
                 </div>
               )}
-              {[0, 2, 4, 5].includes(page) &&
-                me.permissions.includes("edit") && (
-                  <B onClick={() => go(3)}>
-                    <FileUp />
-                    Import Excel
-                  </B>
-                )}
+              {[0, 2, 4].includes(page) && me.permissions.includes("edit") && (
+                <B onClick={() => go(3)}>
+                  <FileUp />
+                  Import Excel
+                </B>
+              )}
             </div>
             {page === 0 ? (
-              <Dashboard {...props} />
+              <div className="stack">
+                <DashboardWidgets {...props} openReport={openReport} />
+                <Dashboard {...props} />
+              </div>
+            ) : page === 10 && p && me.permissions.includes("export") ? (
+              <Dispatch key={p.id} {...props} />
+            ) : page === 19 && admin ? (
+              <Navigation {...props} defaults={defaults} icons={defaultIcons} />
+            ) : page === 17 ? (
+              <Reports
+                key={restoreState?.time}
+                {...props}
+                initialReport={restoreState?.report}
+              />
+            ) : page === 18 ? (
+              <Reconcile {...props} />
+            ) : [14, 15, 16].includes(page) ||
+              (page === 5 &&
+                (p?.config.policy ||
+                  db.datasets.some((d) => d.kind === "material"))) ? (
+              <Catalog key={[page, project, scoped].join("-")} {...props} />
             ) : page === 13 ? (
-              <article className="stack preferences">
-                <h2>
-                  {me.name} · {me.role}
-                </h2>
-                <label>
-                  <input
-                    type="checkbox"
-                    checked={dark}
-                    onChange={() => H(!dark)}
-                  />{" "}
-                  Dark theme
-                </label>
-                <label>
-                  <input
-                    type="checkbox"
-                    checked={compact}
-                    onChange={() => C(!compact)}
-                  />{" "}
-                  Compact tables
-                </label>
-                <p>Ctrl+K opens global search. Ctrl+B toggles the explorer.</p>
-                <B onClick={() => run(() => api("logout", {}))}>
-                  <LogOut />
-                  Sign out
-                </B>
-              </article>
+              <div className="settingsLayout">
+                <article className="stack">
+                  <h2>Configuration and administration</h2>
+                  {tools.map(({ title, i, Icon }) => (
+                    <button className="link" key={i} onClick={() => go(i)}>
+                      <Icon />
+                      {title}
+                    </button>
+                  ))}
+                  {admin && (
+                    <button
+                      className="link"
+                      onClick={() =>
+                        run(
+                          async () =>
+                            alert(
+                              "Backup saved at " + (await api("backup", {})),
+                            ),
+                          false,
+                        )
+                      }
+                    >
+                      Back up SQLite database
+                    </button>
+                  )}
+                  <details>
+                    <summary>Keyboard and workflow help</summary>
+                    <p>
+                      Choose a package. Use Weekly Imports to stage rows, then
+                      compare and approve selected changes. In Weld Workspace
+                      select a row and open Links to review separate material
+                      and ISO references. Reports do not change submission
+                      status.
+                    </p>
+                  </details>
+                </article>
+                <article className="stack preferences">
+                  <h2>
+                    {me.name} · {me.role}
+                  </h2>
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={dark}
+                      onChange={() => H(!dark)}
+                    />{" "}
+                    Dark theme
+                  </label>
+                  <label>
+                    Grid density
+                    <select
+                      value={density}
+                      onChange={(e) => {
+                        Density(e.target.value);
+                        C(e.target.value === "Compact");
+                      }}
+                    >
+                      <option>Compact</option>
+                      <option>Standard</option>
+                      <option>Comfortable</option>
+                    </select>
+                  </label>
+                  <label>
+                    Accent
+                    <select
+                      value={accent}
+                      onChange={(e) => Accent(e.target.value)}
+                    >
+                      <option>Teal</option>
+                      <option>Blue</option>
+                      <option>Indigo</option>
+                    </select>
+                  </label>
+                  <p>
+                    Ctrl+K opens global search. Ctrl+B toggles the explorer.
+                  </p>
+                  <B onClick={() => run(() => api("logout", {}))}>
+                    <LogOut />
+                    Sign out
+                  </B>
+                </article>
+              </div>
             ) : page === 11 ? (
               <ActivityList {...props} />
             ) : !p && page !== 1 && page !== 12 ? (
@@ -588,6 +741,34 @@ function Shell({
                 value={term}
                 onChange={(e) => find(e.target.value)}
               />
+              <div className="row flex-wrap">
+                {modules
+                  .filter((m) =>
+                    m.title.toLowerCase().includes(term.toLowerCase()),
+                  )
+                  .map((m) => (
+                    <button className="link" key={m.i} onClick={() => go(m.i)}>
+                      {m.title}
+                    </button>
+                  ))}
+              </div>
+              <div className="row flex-wrap">
+                {db.packages
+                  .filter((x) =>
+                    (db.projects[x.project] + x.name)
+                      .toLowerCase()
+                      .includes(term.toLowerCase()),
+                  )
+                  .map((x) => (
+                    <button
+                      key={x.id}
+                      className="link"
+                      onClick={() => scope(x.project, x.id, 4)}
+                    >
+                      {x.name}
+                    </button>
+                  ))}
+              </div>
               <p>Up to 40 results · All projects</p>
               <div className="scrollList">
                 {matches.map((r) => (

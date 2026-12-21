@@ -1,3 +1,4 @@
+import { Relationships } from "./Catalog";
 import { useState } from "react";
 import {
   ChevronRight,
@@ -21,7 +22,6 @@ import {
   CheckCircle2,
   Activity,
   Layers,
-  SlidersHorizontal,
   FileInput,
 } from "lucide-react";
 import { B, badge, date, download, type Obj } from "./ui";
@@ -33,7 +33,11 @@ export function labelFor(record, db) {
     fields
       .filter((c) => c.key)
       .map((c) => record.data[c.name])
-      .join(" / ") || "#" + record.id
+      .join(" / ") ||
+    [record.data["Isometric No."], record.data["Weld No."]]
+      .filter(Boolean)
+      .join(" / ") ||
+    "#" + record.id
   );
 }
 export function Explorer({
@@ -195,7 +199,13 @@ export function Dashboard({
   const complete = welds.filter((x) => x.complete).length;
   const metrics = [
     [Database, "Total welds", welds.length, 2, "teal"],
-    [CheckCircle2, "Completed", complete, 4, "green"],
+    [
+      CheckCircle2,
+      "Completed",
+      welds.some((r) => r.complete != null) ? complete : "Unavailable",
+      4,
+      "green",
+    ],
     [TriangleAlert, "Needs correction", issues.length, 9, "orange"],
     [FileCheck2, "Approved & clear", ready.length, 10, "blue"],
   ];
@@ -290,17 +300,20 @@ export function Dashboard({
                     </td>
                     <td>
                       <div className="row">
-                        <progress value={done} max={records.length || 1} />
-                        {done} / {records.length}
+                        {records.some((r) => r.complete != null)
+                          ? done + " completed"
+                          : "Unavailable"}
                       </div>
                     </td>
                     <td>
-                      {
-                        records.filter(
-                          (r) =>
-                            r.selected && r.candidates?.includes(r.selected),
-                        ).length
-                      }
+                      {records.some((r) => r.sides || r.candidates != null)
+                        ? records.filter(
+                            (r) =>
+                              r.materialStatus === "Match" ||
+                              (r.selected &&
+                                r.candidates?.includes(r.selected)),
+                          ).length
+                        : "Unavailable"}
                     </td>
                     <td>{issues.filter((r) => r.package === p.id).length}</td>
                   </tr>
@@ -322,13 +335,19 @@ export function Dashboard({
             [
               Activity,
               "Pending completion",
-              welds.filter((r) => r.complete === false).length,
+              welds.some((r) => r.complete != null)
+                ? welds.filter((r) => r.complete === false).length
+                : "Unavailable",
               4,
             ],
             [
               Box,
               "Multiple material candidates",
-              welds.filter((r) => r.candidates?.length > 1 && !r.choice).length,
+              welds.filter(
+                (r) =>
+                  r.materialStatus === "Selection Required" ||
+                  (r.candidates?.length > 1 && !r.choice),
+              ).length,
               9,
             ],
           ].map(([Icon, label, n, page]: any) => (
@@ -468,6 +487,9 @@ export function Inspector({
   star,
   bookmarks,
   close,
+  run,
+  me,
+  changes,
 }: Obj) {
   const [tab, set] = useState("Properties");
   const pkg = db.packages.find((p) => p.id === r.package);
@@ -509,7 +531,7 @@ export function Inspector({
         {badge(r.status)}
       </div>
       <div className="tabs">
-        {["Properties", "Checks", "History"].map((t) => (
+        {["Properties", "Links", "Checks", "History"].map((t) => (
           <button
             key={t}
             className={tab === t ? "current" : ""}
@@ -524,7 +546,9 @@ export function Inspector({
           <dl>
             {Object.entries(r.data).map(([k, v]) => (
               <div key={k}>
-                <dt>{k}</dt>
+                <dt>
+                  {pkg.config[r.kind]?.find((c) => c.name === k)?.label || k}
+                </dt>
                 <dd className={r.source[k] !== v ? "calculated" : ""}>
                   {String(v || "—")}
                 </dd>
@@ -537,6 +561,11 @@ export function Inspector({
               </div>
             )}
           </dl>
+        ) : tab === "Links" ? (
+          <Relationships
+            key={r.id + "-" + r.revision}
+            {...{ db, r, run, me, changes }}
+          />
         ) : tab === "Checks" ? (
           <>
             {!r.issues.length && <p>No issues from configured checks.</p>}
@@ -562,6 +591,32 @@ export function Inspector({
                     {e.actor} · {date(e.time)}
                   </p>
                 </summary>
+                {e.changes.before?.source && e.changes.after?.source && (
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Field</th>
+                        <th>Previous</th>
+                        <th>Updated</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {Object.keys(e.changes.after.source)
+                        .filter(
+                          (k) =>
+                            e.changes.before.source[k] !==
+                            e.changes.after.source[k],
+                        )
+                        .map((k) => (
+                          <tr key={k}>
+                            <td>{k}</td>
+                            <td>{e.changes.before.source[k] || "—"}</td>
+                            <td>{e.changes.after.source[k] || "—"}</td>
+                          </tr>
+                        ))}
+                    </tbody>
+                  </table>
+                )}
                 <pre>{JSON.stringify(e.changes, null, 2)}</pre>
               </details>
             ))}

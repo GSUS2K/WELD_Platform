@@ -1,7 +1,9 @@
+import { ProcessingSettings } from "./Processing";
 import { useState } from "react";
 import { useUnsaved, api, B, Options, date, type Obj } from "./ui";
 export default function Configure({ p, page, run, db, K, J, events }: Obj) {
-  const [cfg, G] = useState<Obj>(p?.config || {}),
+  const [preview, Preview] = useState<any>(null);
+  const [cfg, setConfig] = useState<Obj>(p?.config || {}),
     [kind, Kd] = useState("weld"),
     [sample, S] = useState("{}"),
     [output, O] = useState(""),
@@ -13,6 +15,10 @@ export default function Configure({ p, page, run, db, K, J, events }: Obj) {
     [6, 7, 8].includes(page) &&
       JSON.stringify(cfg) !== JSON.stringify(p?.config),
   );
+  function G(next) {
+    Preview(null);
+    setConfig(next);
+  }
   const save = (c = cfg) =>
     run(() => api("config/" + p.id + "?version=" + p.version, c));
   const fields = cfg.weld?.map((c) => c.name) || [];
@@ -195,31 +201,105 @@ export default function Configure({ p, page, run, db, K, J, events }: Obj) {
         <h2>
           {p.name} · Configuration v{p.version}
         </h2>
-        <B
-          onClick={() => {
-            if (
-              confirm(
-                "Save a new configuration revision? Active rules apply immediately.",
+        <div className="row flex-wrap">
+          <select
+            value=""
+            onChange={(e) => {
+              const item = db.designs.find((d) => d.id === +e.target.value);
+              if (item && confirm("Replace current edits with this draft?"))
+                G(item.body.config);
+            }}
+          >
+            <option value="">Load draft</option>
+            {(db?.designs || [])
+              .filter((d) => d.kind === "draft" && d.body.package === p.id)
+              .map((d) => (
+                <option key={d.id} value={d.id}>
+                  {d.name} · v{d.body.base}
+                </option>
+              ))}
+          </select>
+          <B
+            variant="outline"
+            onClick={() => {
+              const name = prompt("Draft name");
+              if (name)
+                run(() =>
+                  api("designs", {
+                    kind: "draft",
+                    name,
+                    body: { package: p.id, base: p.version, config: cfg },
+                  }),
+                );
+            }}
+          >
+            Save draft
+          </B>
+          <B
+            onClick={() =>
+              run(
+                async () =>
+                  Preview(
+                    await api(
+                      cfg.processing ? "test?package_id=" + p.id : "test",
+                      { c: cfg, data: JSON.parse(sample) },
+                    ),
+                  ),
+                false,
               )
-            )
-              save();
-          }}
-        >
-          Save configuration
-        </B>
+            }
+          >
+            Preview & test
+          </B>
+        </div>
       </div>
+      {preview && (
+        <article className="stack">
+          <h2>Review changes</h2>
+          <div className="formGrid">
+            {[p.config, cfg].map((v, i) => (
+              <details key={i}>
+                <summary>{i ? "Proposed" : "Current"}</summary>
+                <pre>{JSON.stringify(v, null, 2)}</pre>
+              </details>
+            ))}
+          </div>
+          <pre>{JSON.stringify(preview, null, 2)}</pre>
+          <div className="row">
+            <B
+              disabled={preview.issues.some((x) =>
+                x[1].startsWith("Cannot evaluate"),
+              )}
+              onClick={() => {
+                if (confirm("Publish this configuration for the package?")) {
+                  Preview(null);
+                  save();
+                }
+              }}
+            >
+              Publish configuration
+            </B>
+            <B variant="outline" onClick={() => Preview(null)}>
+              Cancel
+            </B>
+          </div>
+        </article>
+      )}
       {page === 6 && (
         <>
           <select value={kind} onChange={(e) => Kd(e.target.value)}>
             <option value="weld">Weld & Overall Master fields</option>
-            <option value="material">Material fields</option>
+            {!cfg.policy && (
+              <option value="material">Package material fields</option>
+            )}
           </select>
           <div className="overflow-auto">
             <table>
               <thead>
                 <tr>
                   {[
-                    "Name",
+                    "Permanent ID",
+                    "Display name",
                     "Type",
                     "Key",
                     "Required",
@@ -240,8 +320,18 @@ export default function Configure({ p, page, run, db, K, J, events }: Obj) {
                     <td>
                       <input
                         value={c.name}
+                        disabled={p.config[kind].some((x) => x.name === c.name)}
                         onChange={(e) =>
                           patch(kind, i, { name: e.target.value })
+                        }
+                      />
+                    </td>
+                    <td>
+                      <input
+                        value={c.label ?? c.name}
+                        placeholder={c.name}
+                        onChange={(e) =>
+                          patch(kind, i, { label: e.target.value })
                         }
                       />
                     </td>
@@ -260,6 +350,9 @@ export default function Configure({ p, page, run, db, K, J, events }: Obj) {
                         <td key={k}>
                           <input
                             type="checkbox"
+                            disabled={
+                              !!cfg.policy && kind === "weld" && k === "key"
+                            }
                             checked={c[k]}
                             onChange={(e) =>
                               patch(kind, i, { [k]: e.target.checked })
@@ -328,7 +421,7 @@ export default function Configure({ p, page, run, db, K, J, events }: Obj) {
           >
             Add field
           </B>
-          {kind === "weld" && (
+          {kind === "weld" && !cfg.policy && (
             <div className="row">
               <label>
                 Completion field
@@ -366,56 +459,92 @@ export default function Configure({ p, page, run, db, K, J, events }: Obj) {
               <pre>{JSON.stringify(o, null, 2)}</pre>
             </details>
           ))}
-          <h2>Material match · all fields equal</h2>
-          {cfg.match.map(([a, b], i) => (
-            <div className="row" key={i}>
-              {[fields, cfg.material.map((c) => c.name)].map((opts, j) => (
-                <select
-                  key={j}
-                  value={j ? b : a}
-                  onChange={(e) =>
-                    G({
-                      ...cfg,
-                      match: cfg.match.map((pair, n) =>
-                        n === i
-                          ? j
-                            ? [a, e.target.value]
-                            : [e.target.value, b]
-                          : pair,
-                      ),
-                    })
-                  }
-                >
-                  <option value="">Choose field</option>
-                  <Options items={opts} />
-                </select>
+          {!cfg.policy && (
+            <>
+              <h2>Material match · all fields equal</h2>
+              {cfg.match.map(([a, b], i) => (
+                <div className="row" key={i}>
+                  {[fields, cfg.material.map((c) => c.name)].map((opts, j) => (
+                    <select
+                      key={j}
+                      value={j ? b : a}
+                      onChange={(e) =>
+                        G({
+                          ...cfg,
+                          match: cfg.match.map((pair, n) =>
+                            n === i
+                              ? j
+                                ? [a, e.target.value]
+                                : [e.target.value, b]
+                              : pair,
+                          ),
+                        })
+                      }
+                    >
+                      <option value="">Choose field</option>
+                      <Options items={opts} />
+                    </select>
+                  ))}
+                  <button onClick={() => remove("match", i)}>Remove</button>
+                </div>
               ))}
-              <button onClick={() => remove("match", i)}>Remove</button>
-            </div>
-          ))}
-          <B
-            variant="outline"
-            onClick={() => G({ ...cfg, match: [...cfg.match, ["", ""]] })}
-          >
-            Add weld / material pair
-          </B>
-          <h2>EIDA export template</h2>
-          <p>
-            Paste exactly 49 heading and field pairs from Excel, tab separated
-            in destination order. Leave empty until approved.
-          </p>
-          <textarea
-            rows={8}
-            value={cfg.eida.map((x) => x.join("\t")).join("\n")}
-            onChange={(e) =>
-              G({
-                ...cfg,
-                eida: e.target.value
-                  ? e.target.value.split("\n").map((x) => x.split("\t"))
-                  : [],
-              })
-            }
-          />
+              <B
+                variant="outline"
+                onClick={() => G({ ...cfg, match: [...cfg.match, ["", ""]] })}
+              >
+                Add weld / material pair
+              </B>
+            </>
+          )}
+          {cfg.processing ? (
+            <ProcessingSettings
+              db={db}
+              p={p}
+              cfg={cfg}
+              set={G}
+              fields={fields}
+            />
+          ) : (
+            cfg.policy &&
+            ["F02B03", "F02B04"].includes(p.name) && (
+              <B
+                onClick={() =>
+                  run(async () => G(await api("processing/" + p.id)), false)
+                }
+              >
+                Load processing defaults into draft
+              </B>
+            )
+          )}
+          {cfg.policy ? (
+            <PolicyPanel
+              cfg={cfg}
+              fields={fields}
+              set={G}
+              designs={db?.designs || []}
+              packageId={p.id}
+            />
+          ) : (
+            <>
+              <h2>EIDA export template</h2>
+              <p>
+                Paste exactly 49 heading and field pairs from Excel, tab
+                separated in destination order. Leave empty until approved.
+              </p>
+              <textarea
+                rows={8}
+                value={cfg.eida.map((x) => x.join("\t")).join("\n")}
+                onChange={(e) =>
+                  G({
+                    ...cfg,
+                    eida: e.target.value
+                      ? e.target.value.split("\n").map((x) => x.split("\t"))
+                      : [],
+                  })
+                }
+              />
+            </>
+          )}
         </>
       )}
       {page === 8 && (
@@ -457,8 +586,8 @@ export default function Configure({ p, page, run, db, K, J, events }: Obj) {
           <p>
             FIELD("name") reads a value. IF(test, yes, no) chooses a result.
             Combine tests with AND, OR, NOT and BLANK. Use NUMBER for
-            arithmetic, UPPER and TRIM for text. Validation expressions must
-            return true to pass.
+            arithmetic, SIZE for inch fractions, UPPER and TRIM for text.
+            Validation expressions must return true to pass.
           </p>
           {cfg.rules.map((r, i) => (
             <div className="stack border rounded-lg p-4" key={i}>
@@ -542,8 +671,34 @@ export default function Configure({ p, page, run, db, K, J, events }: Obj) {
             />
           </datalist>
           <label>
+            Choose a test weld
+            <select
+              value=""
+              onChange={(e) => {
+                const r = db.records.find((x) => x.id === +e.target.value);
+                if (r) {
+                  Preview(null);
+                  S(JSON.stringify(r.source, null, 2));
+                }
+              }}
+            >
+              <option value="">Select a record</option>
+              {db.records
+                .filter((x) => x.package === p.id && x.kind === "weld")
+                .map((x) => (
+                  <option key={x.id} value={x.id}>
+                    #{x.id} · {x.data["Isometric No."]} {x.data["Weld No."]}
+                  </option>
+                ))}
+            </select>
             Sample record (JSON)
-            <textarea value={sample} onChange={(e) => S(e.target.value)} />
+            <textarea
+              value={sample}
+              onChange={(e) => {
+                Preview(null);
+                S(e.target.value);
+              }}
+            />
           </label>
           <B
             variant="outline"
@@ -552,7 +707,10 @@ export default function Configure({ p, page, run, db, K, J, events }: Obj) {
                 async () =>
                   O(
                     JSON.stringify(
-                      await api("test", { c: cfg, data: JSON.parse(sample) }),
+                      await api(
+                        cfg.processing ? "test?package_id=" + p.id : "test",
+                        { c: cfg, data: JSON.parse(sample) },
+                      ),
                       null,
                       2,
                     ),
@@ -567,5 +725,196 @@ export default function Configure({ p, page, run, db, K, J, events }: Obj) {
         </>
       )}
     </article>
+  );
+}
+
+function PolicyPanel({ cfg, fields, set, designs, packageId }: Obj) {
+  const a = cfg.policy;
+  function update(patch) {
+    set({ ...cfg, policy: { ...a, ...patch } });
+  }
+  const toggle = (list, x) =>
+    list.includes(x) ? list.filter((y) => y !== x) : [...list, x];
+  return (
+    <>
+      <h2>Weld identification · provisional</h2>
+      <p>
+        Project is included in every comparison. Choose the other fields.
+        Possible matches require review. Weld IDs stay permanent.
+      </p>
+      <details>
+        <summary>Project + {a.identity.join(" + ")}</summary>
+        <div className="grid grid-cols-3 gap-2">
+          {fields.map((k) => (
+            <label key={k}>
+              <input
+                type="checkbox"
+                checked={a.identity.includes(k)}
+                onChange={() => update({ identity: toggle(a.identity, k) })}
+              />
+              {k}
+            </label>
+          ))}
+        </div>
+      </details>
+      <h2>Welding information</h2>
+      <div className="row flex-wrap">
+        {Object.entries({
+          original: "Original ISO",
+          corrected: "Corrected ISO",
+          root: "First welder",
+          cap: "Second welder",
+          date: "Welding date",
+        }).map(([k, label]) => (
+          <label key={k}>
+            {label}
+            <select
+              value={a[k]}
+              onChange={(e) => update({ [k]: e.target.value })}
+            >
+              <Options items={fields} />
+            </select>
+          </label>
+        ))}
+      </div>
+      {Object.entries({
+        fallback: "Copy first welder into a blank second field",
+        reverseFallback: "Copy second welder into a blank first field",
+        checkWelding: "Flag inconsistent welding information",
+        visual: "Calculate Visual from the welding date",
+      }).map(([k, label]) => (
+        <label key={k}>
+          <input
+            type="checkbox"
+            checked={a[k]}
+            onChange={() => update({ [k]: !a[k] })}
+          />
+          {label}
+        </label>
+      ))}
+      <h2>EIDA output · {a.applicable.length} applicable of 49</h2>
+      <p>
+        Blank excluded columns retain their positions. Output status is
+        independent of client acceptance.
+      </p>
+      <div className="row flex-wrap">
+        <label>
+          Welded Visual
+          <input
+            value={a.visualValue}
+            disabled={!a.visual}
+            onChange={(e) => update({ visualValue: e.target.value })}
+          />
+        </label>
+        <label>
+          Output Status
+          <input
+            value={a.defaultStatus}
+            onChange={(e) => update({ defaultStatus: e.target.value })}
+          />
+        </label>
+        <label>
+          Comments
+          <select
+            value={a.comments}
+            onChange={(e) => update({ comments: e.target.value })}
+          >
+            <Options items={["Mapped", "Blank"]} />
+          </select>
+        </label>
+      </div>
+      <table>
+        <thead>
+          <tr>
+            <th>Include</th>
+            <th>Heading</th>
+            <th>Working field</th>
+            <th>Fixed override</th>
+          </tr>
+        </thead>
+        <tbody>
+          {cfg.eida.map(([h, f], i) => {
+            const disabled = !a.applicable.includes(h);
+            const automatic =
+              (cfg.processing &&
+                [
+                  "Additional Weld",
+                  "Type",
+                  "Pipe Size",
+                  "Material Desc (From)",
+                  "Material Desc (To)",
+                  "UT",
+                  "MPi",
+                  "DPi",
+                  "X-Ray",
+                  ...Object.keys(cfg.processing.inspection),
+                ].includes(h)) ||
+              h === "Status" ||
+              (h === "Visual" && a.visual) ||
+              (h === "Comments" && a.comments === "Blank");
+            return (
+              <tr key={h}>
+                <td>
+                  <input
+                    type="checkbox"
+                    aria-label={"Populate " + h}
+                    checked={!disabled}
+                    onChange={() =>
+                      update({ applicable: toggle(a.applicable, h) })
+                    }
+                  />
+                </td>
+                <td>
+                  {i + 1} · {h}
+                </td>
+                <td>
+                  {automatic ? (
+                    "Output policy"
+                  ) : (
+                    <select
+                      disabled={disabled}
+                      value={f}
+                      onChange={(e) =>
+                        set({
+                          ...cfg,
+                          eida: cfg.eida.map((pair, j) =>
+                            i === j ? [h, e.target.value] : pair,
+                          ),
+                        })
+                      }
+                    >
+                      <Options items={fields} />
+                    </select>
+                  )}
+                </td>
+                <td>
+                  <input
+                    aria-label={"Override " + h}
+                    disabled={disabled || automatic}
+                    value={a.constants[h] || ""}
+                    onChange={(e) => {
+                      const constants = { ...a.constants };
+                      if (e.target.value) constants[h] = e.target.value;
+                      else delete constants[h];
+                      update({ constants });
+                    }}
+                  />
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+      {designs
+        .filter((d) => d.kind === "condition" && d.body.package === packageId)
+        .map((d) => (
+          <article key={d.id}>
+            <b>
+              {d.body.state} · {d.name}
+            </b>
+            <p>{d.body.description}</p>
+          </article>
+        ))}
+    </>
   );
 }

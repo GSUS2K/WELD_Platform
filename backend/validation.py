@@ -16,8 +16,24 @@ def revalidate(s, u, p, previous):
             continue
         r = s.get(Record, key)
         significant = any(
-            old.get(k) != new.get(k) for k in ("data", "selected", "issues", "complete")
+            old.get(k) != new.get(k)
+            for k in ("data", "selected", "issues", "complete", "upload")
         )
+        if new.get("sides"):
+            significant = significant or any(
+                old.get("sides", {}).get(side, {}).get("selected")
+                != new["sides"][side]["selected"]
+                for side in new["sides"]
+            )
+            if significant:
+                if r.context and "waiver" in r.context.details:
+                    r.context.details = {
+                        k: v for k, v in r.context.details.items() if k != "waiver"
+                    }
+                    new = evaluate(p, r, [])
+                r.revision += 1
+                s.flush()
+                new.update(image(r))
         if significant and (
             r.submitted or r.status in ("Exported", "Approved", "Validated")
         ):

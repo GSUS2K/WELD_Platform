@@ -3,8 +3,11 @@ import json
 import operator
 from typing import Literal
 
-from auth import check
 from pydantic import BaseModel, Field
+
+from auth import check
+from policy import Policy, engineering, projection
+from processing import Settings
 
 statuses = [
     "Draft",
@@ -23,6 +26,7 @@ external = statuses[5:8]
 class ColumnSpec(BaseModel):
     name: str = Field(min_length=1, max_length=100)
     type: Literal["Text", "Number", "Date"] = "Text"
+    label: str = Field(default="", max_length=100)
     key: bool = False
     required: bool = False
     editable: bool = True
@@ -41,6 +45,9 @@ class Rule(BaseModel):
 
 
 class Config(BaseModel):
+    processing: Settings | None = None
+    policy: Policy | None = None
+    formats: dict[str, dict] = {}
     weld: list[ColumnSpec] = []
     material: list[ColumnSpec] = []
     completion: str = ""
@@ -82,6 +89,16 @@ ops = {
 }
 
 
+def size_number(value):
+    import re
+    from fractions import Fraction
+
+    text = str(value).strip().rstrip('"').strip()
+    if not re.fullmatch(r"(?:[0-9]+[ -])?[0-9]+/[0-9]+|[0-9]+(?:[.][0-9]+)?", text):
+        raise ValueError("Invalid nominal size")
+    return float(sum(Fraction(x) for x in text.replace("-", " ").split()))
+
+
 def expression(code, data, refs):
     def run(n):
         if isinstance(n, ast.Constant) and type(n.value) in (str, float, int, bool):
@@ -89,6 +106,10 @@ def expression(code, data, refs):
         if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and not n.keywords:
             f = n.func.id
             if f == "FIELD":
+                check(
+                    len(n.args) == 1 and isinstance(n.args[0], ast.Constant),
+                    "Use FIELD with a literal name",
+                )
                 k = n.args[0].value
                 check(
                     type(k) == str and len(n.args) == 1, "Use FIELD with a literal name"
@@ -105,6 +126,13 @@ def expression(code, data, refs):
                 "UPPER": lambda x: str(x).upper(),
                 "TRIM": lambda x: str(x).strip(),
                 "NUMBER": float,
+                "SIZE": size_number,
+                "CONCAT": lambda *x: (
+                    "".join(map(str, x))
+                    if sum(len(str(v)) for v in x) <= 32767
+                    else (_ for _ in ()).throw(ValueError())
+                ),
+                "PART": lambda text, sep, n: str(text).split(str(sep))[int(n) - 1],
             }
             if f in funcs:
                 return funcs[f](*map(run, n.args))
@@ -156,6 +184,7 @@ def process(cfg, kind, source, materials=()):
     issues = []
     trace = []
     candidates = None
+    completed = None
     if kind == "weld":
         for r in ordered(cfg):
             try:
@@ -167,6 +196,8 @@ def process(cfg, kind, source, materials=()):
                     issues.append([r["severity"], r["message"] or r["expression"]])
             except Exception:
                 issues.append(["Error", "Cannot evaluate " + r["expression"]])
+        if cfg.get("policy"):
+            completed = engineering(cfg["policy"], d, issues, trace)
         if cfg["match"]:
             candidates = [
                 m.id
@@ -206,10 +237,13 @@ def process(cfg, kind, source, materials=()):
                 issues.append(["Error", "Invalid " + c["type"] + " for " + c["name"]])
         if v and c["options"] and v not in c["options"]:
             issues.append(["Error", "Invalid " + c["name"]])
+    if kind == "weld" and not cfg.get("policy"):
+        completed = complete(cfg, d)
     return dict(
+        upload=projection(cfg, d, completed) if kind == "weld" else {},
         data=d,
         issues=issues,
         trace=trace,
         candidates=candidates,
-        complete=complete(cfg, d) if kind == "weld" else None,
+        complete=completed,
     )

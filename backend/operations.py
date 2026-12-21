@@ -1,8 +1,9 @@
 from typing import Literal
 
+from pydantic import BaseModel, Field
+
 from auth import check, roles
 from db import Export, Record
-from pydantic import BaseModel, Field
 from register import blocked, evaluate, image, log
 from rules import external, statuses
 from workbooks import write
@@ -14,6 +15,7 @@ class Operation(BaseModel):
     version: int
     value: str = Field(default="", max_length=2000)
     field: str = ""
+    reason: str = Field(default="", max_length=500)
     changes: dict[int, dict[str, str]] = {}
     filename: str = Field(default="Overall Master", pattern=r"^[\w .-]{1,100}$")
 
@@ -49,6 +51,10 @@ def operate(s, u, p, o):
             check((a == "material") == (kind == "material"), "Wrong export type")
             check(not blocked(result), f"Blocking errors in record {r.id}")
             if a == "eida":
+                check(
+                    not result.get("context", {}).get("sample"),
+                    "Samples cannot be submitted. Import reviewed operational data first.",
+                )
                 check(r.status == "Approved", "Approve records before EIDA export")
             snapshots.append(result)
             continue
@@ -57,6 +63,18 @@ def operate(s, u, p, o):
             log(s, u, "Comment", p, r, field=o.field, text=o.value, revision=r.revision)
             continue
         if a == "status":
+            if p.config.get("processing"):
+                check(
+                    o.value not in ["Exported", "Uploaded to EIDA"],
+                    "Use Export Manager to generate files and confirm uploads with supporting references",
+                )
+                check(
+                    not (
+                        r.status in ["Uploaded to EIDA", "Accepted"]
+                        and o.value == "Approved"
+                    ),
+                    "Use explicit re-export for unchanged submitted records",
+                )
             check(o.value in statuses and kind == "weld", "Unknown status")
             if o.value in ["Approved", "Validated"]:
                 check(not blocked(result), "Resolve blocking errors first")
@@ -71,6 +89,8 @@ def operate(s, u, p, o):
                     for x in p.config["rules"]
                     if kind == "weld" and x["active"]
                 }
+                if p.config.get("processing") and kind == "weld":
+                    allowed -= {"Material Desc (From)", "Material Desc (To)"}
                 changes = o.changes.get(r.id, {})
                 check(
                     changes
@@ -85,6 +105,10 @@ def operate(s, u, p, o):
                     "Invalid material selection",
                 )
                 r.choice = int(o.value)
+            if r.context and "waiver" in r.context.details:
+                r.context.details = {
+                    k: v for k, v in r.context.details.items() if k != "waiver"
+                }
             if r.submitted or r.status == "Exported":
                 check(
                     "review" in roles[u.role],
@@ -107,6 +131,7 @@ def operate(s, u, p, o):
             r,
             before=before,
             after=evaluate(p, r, mats),
+            reason=o.reason,
         )
     if exporting:
         mapping = (
@@ -116,7 +141,13 @@ def operate(s, u, p, o):
         )
         check(mapping, "Configure export columns first")
         heads = [h for h, _ in mapping]
-        rows = [[x["data"].get(f, "") for _, f in mapping] for x in snapshots]
+        rows = [
+            [
+                x["upload"].get(h, "") if a == "eida" else x["data"].get(f, "")
+                for h, f in mapping
+            ]
+            for x in snapshots
+        ]
         if a == "master":
             heads += ["Workflow status", "Revision"]
             for row, x in zip(rows, snapshots):
@@ -127,7 +158,9 @@ def operate(s, u, p, o):
                 heads,
                 rows,
                 [
-                    next(c.get("type", "Text") for c in cols if c["name"] == f)
+                    "Text"
+                    if a == "eida" and p.config.get("processing")
+                    else next(c.get("type", "Text") for c in cols if c["name"] == f)
                     for _, f in mapping
                 ],
             ),

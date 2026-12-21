@@ -3,8 +3,9 @@ from io import BytesIO
 from zipfile import ZipFile
 
 import pandas as pd
-from auth import check
 from openpyxl import Workbook, load_workbook
+
+from auth import check
 
 
 def read(raw, sheet="", header=1, preview=False):

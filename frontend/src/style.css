@@ -1136,3 +1136,190 @@ input::file-selector-button {
   padding: 1px 4px;
   border-radius: 2px;
 }
+
+.formGrid,
+.settingsLayout,
+.widgetGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+.formGrid {
+  grid-template-columns: repeat(auto-fit, minmax(min(225px, 100%), 1fr));
+  overflow-wrap: anywhere;
+}
+.dataScroll {
+  overflow: auto;
+  max-height: 58vh;
+  min-width: 0;
+}
+.dataScroll td {
+  max-width: 310px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  border-right: 1px solid var(--line);
+}
+.dataScroll tr[tabindex] {
+  cursor: pointer;
+}
+.dataScroll tr:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.sourceNote {
+  padding: 9px 14px;
+  background: var(--stripe);
+  border-block: 1px solid var(--line);
+}
+.plot {
+  display: grid;
+  gap: 6px;
+  padding: 12px;
+  max-height: 46vh;
+  overflow: auto;
+}
+.plot button {
+  padding: 6px;
+  justify-content: space-between;
+  text-align: left;
+  font-size: 12px;
+}
+.plot button span {
+  width: 32%;
+  overflow-wrap: anywhere;
+}
+.plot > svg {
+  width: 100%;
+  height: 120px;
+  color: var(--accent);
+}
+.donut {
+  margin: auto;
+  width: 135px;
+  height: 135px;
+  display: grid;
+  place-items: center;
+  border-radius: 100%;
+}
+.donut b {
+  display: grid;
+  place-items: center;
+  width: 98px;
+  height: 98px;
+  border-radius: 100%;
+  background: var(--paper);
+  font-size: 20px;
+}
+.inspector .tabs button {
+  padding-inline: 8px;
+  font-size: 12px;
+}
+.candidate {
+  font-size: 12px;
+  width: 100%;
+  padding: 9px;
+  text-align: left;
+  border-bottom: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+.inspectBody select,
+.inspectBody input {
+  width: 100%;
+  margin-block: 6px;
+}
+.registerLayout.expanded {
+  position: fixed;
+  inset: 0;
+  background: var(--bg);
+  z-index: 20;
+  padding: 6px;
+}
+.expanded .gridbox,
+.expanded .inspector {
+  height: calc(100dvh - 12px);
+  max-height: none;
+}
+.settingsLayout article {
+  max-width: none;
+}
+.accentBlue {
+  --accent: #145b9b;
+  --wash: #e2f0ff;
+}
+.accentIndigo {
+  --accent: #5843a3;
+  --wash: #efebff;
+}
+.dark .accentBlue {
+  --accent: #8acaff;
+  --wash: #163954;
+}
+.dark .accentIndigo {
+  --accent: #c2b1ff;
+  --wash: #383358;
+}
+.accentBlue .primary {
+  background: #145b9b;
+}
+.accentIndigo .primary {
+  background: #5843a3;
+}
+.dark select option {
+  background: var(--paper);
+  color: var(--text);
+}
+@media (min-width: 961px) {
+  .registerLayout.split {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .inspector {
+    width: 340px;
+    min-width: 288px;
+    max-width: 43vw;
+    resize: horizontal;
+    direction: rtl;
+  }
+  .inspector > * {
+    direction: ltr;
+  }
+}
+@media (max-width: 850px) {
+  .settingsLayout,
+  .widgetGrid {
+    grid-template-columns: 1fr;
+  }
+  .toolbar {
+    flex-wrap: wrap;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .explorer,
+  .inspector,
+  dialog,
+  .canvas > .stack {
+    animation: enter 0.16s ease-out;
+  }
+  button {
+    transition:
+      background-color 0.14s,
+      color 0.14s;
+  }
+  @keyframes enter {
+    from {
+      opacity: 0.45;
+      transform: translateY(3px);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}

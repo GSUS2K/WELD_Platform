@@ -1,8 +1,10 @@
 from collections import Counter
 
+from fastapi import HTTPException
+
 from auth import check
 from db import Event, Record
-from fastapi import HTTPException
+from processing import enrich
 from rules import external, identity, process, statuses
 
 
@@ -28,11 +30,16 @@ def image(r):
         submitted=r.submitted,
         source=r.data,
         choice=r.choice,
+        context=dict(category=r.context.category, **r.context.details)
+        if r.context
+        else {},
     )
 
 
 def evaluate(p, r, materials):
     result = process(p.config, r.kind, r.data, materials)
+    if r.kind == "weld":
+        enrich(p, result, image(r)["context"])
     ids = result["candidates"]
     if ids is not None:
         if r.choice and r.choice not in ids:
@@ -47,36 +54,179 @@ def blocked(item):
     return any(x[0] == "Error" for x in item["issues"])
 
 
-def compare(s, p, kind, rows, mapping, statusField, transforms, mode):
+from uuid import uuid4
+
+from auth import access
+from db import Entry, Package
+from policy import business_key, transform
+
+
+def match_index(s, p, u):
+    from collections import defaultdict
+
+    index = defaultdict(list)
+    ids = [
+        a.id for a in s.query(Package).filter_by(project=p.project) if access(u, a.id)
+    ]
+    for r in s.query(Record).filter(Record.package.in_(ids), Record.kind == "weld"):
+        data = r.data
+        policy = p.config["policy"]
+        if (
+            r.package == p.id
+            and p.config.get("processing")
+            and not data.get(policy["corrected"])
+        ):
+            from processing import sources
+            from verification import resolve
+
+            corrected, _ = resolve(
+                sources(s, p)["checks"], data.get(policy["original"], "")
+            )
+            data = {**data, policy["corrected"]: corrected}
+        key = business_key(policy, data)
+        if key:
+            index[key].append(r)
+    return index
+
+
+def compare(
+    s,
+    p,
+    kind,
+    rows,
+    mapping,
+    statusField,
+    transforms,
+    mode,
+    args=None,
+    u=None,
+    choices=None,
+):
     cfg = p.config
     cols = cfg[kind]
-    check(any(c["key"] for c in cols), "Configure identity fields first")
+    policy = kind == "weld" and cfg.get("policy")
+    if not policy:
+        check(any(c["key"] for c in cols), "Configure identity fields first")
+        check(
+            all(mapping.get(c["name"]) for c in cols if c["key"]),
+            "Map every identity field",
+        )
     check(
-        all(mapping.get(c["name"]) for c in cols if c["key"]),
-        "Map every identity field",
+        any(mapping.values())
+        or any(v in ("fixed", "manual", "expression") for v in transforms.values()),
+        "Map at least one destination",
+    )
+    check(
+        set(mapping) | set(transforms) <= {c["name"] for c in cols},
+        "Unknown destination",
+    )
+    check(
+        set(transforms.values())
+        <= {
+            "",
+            "trim",
+            "upper",
+            "date",
+            "number",
+            "fixed",
+            "manual",
+            "expression",
+            "size",
+            "lookup",
+            "blank",
+        },
+        "Unknown transformation",
     )
     records = {
         x.identity: x for x in s.query(Record).filter_by(package=p.id, kind=kind)
     }
+    index = match_index(s, p, u) if policy else {}
     materials = s.query(Record).filter_by(package=p.id, kind="material").all()
+    cache = {}
+
+    def lookup(arg, v):
+        from catalog import require
+
+        if arg not in cache:
+            dataset, k, f = arg.split("|")
+            d = require(s, u, int(dataset))
+            check(
+                d.scope in (None, p.id) and {k, f} <= {c["id"] for c in d.fields},
+                "Check lookup register and fields",
+            )
+            cache[arg] = {}
+            for r in s.query(Entry).filter_by(dataset=d.id):
+                cache[arg].setdefault(r.data.get(k), []).append(r.data.get(f, ""))
+        hits = cache[arg].get(v, [])
+        if not v or len(hits) != 1:
+            raise ValueError()
+        return hits[0]
+
     output = []
     for line, raw in rows:
-        values = {}
-        for c in cols:
-            f = c["name"]
-            if mapping.get(f):
-                v = raw[mapping[f]]
-                values[f] = {"trim": v.strip(), "upper": v.upper()}.get(
-                    transforms.get(f), v
-                )
-        status = raw.get(statusField, "") if statusField else ""
         error = ""
         try:
-            key = identity(cols, values)
-        except HTTPException:
-            key = ""
-            error = "Missing identity"
-        old = records.get(key)
+            values = transform(raw, mapping, transforms, args or {}, cols, lookup)
+        except (
+            ArithmeticError,
+            ValueError,
+            KeyError,
+            TypeError,
+            IndexError,
+            SyntaxError,
+            AttributeError,
+            RecursionError,
+        ):
+            values = {}
+            error = "Check transformation or missing / ambiguous lookup"
+        status = raw.get(statusField, "") if statusField else ""
+        matches = []
+        if policy:
+            if (
+                cfg.get("processing")
+                and values.get(policy["original"])
+                and not values.get(policy["corrected"])
+            ):
+                from processing import sources
+                from verification import resolve
+
+                identifier, _ = resolve(
+                    sources(s, p)["checks"], values[policy["original"]]
+                )
+                if identifier:
+                    values[policy["corrected"]] = identifier
+            group = business_key(policy, values)
+            matches = index.get(group, [])
+            target = (choices or {}).get(line)
+            old = next(
+                (
+                    r
+                    for r in matches
+                    if r.id == target
+                    and r.package == p.id
+                    and not r.identity.startswith("sample:")
+                ),
+                None,
+            )
+            check(not target or old, "Target no longer available", 409)
+            key = old.identity if old else uuid4().hex
+            if (matches or not group) and target is None:
+                error = error or (
+                    "Compare possible matches"
+                    if matches
+                    else "Incomplete provisional key"
+                )
+            if old:
+                status = ""
+
+        else:
+            try:
+                key = identity(cols, values)
+            except HTTPException:
+                key = ""
+                error = error or "Missing identity"
+            old = records.get(key)
+            group = key
         before = old.data if old else {}
         after = {
             **(before if old else {c["name"]: c["default"] for c in cols}),
@@ -86,7 +236,7 @@ def compare(s, p, kind, rows, mapping, statusField, transforms, mode):
             error = "Unknown historical status"
         if old and mode == "add":
             error = "Already exists"
-        if not old and mode == "update":
+        if not old and mode == "update" and not error:
             error = "No existing record"
         changed = before != after
         protected = old and (old.submitted or old.status == "Exported")
@@ -97,9 +247,43 @@ def compare(s, p, kind, rows, mapping, statusField, transforms, mode):
         if old and not changed and old.status == status:
             error = "Unchanged"
         result = process(cfg, kind, after, materials)
+        if kind == "weld":
+            enrich(
+                p,
+                result,
+                {k: v for k, v in image(old)["context"].items() if k != "waiver"}
+                if old
+                else None,
+            )
         output.append(
             dict(
                 line=line,
+                raw=raw,
+                group=group,
+                drawing=result.get("drawing"),
+                materialStatus=result.get("materialStatus"),
+                revisionConflict=bool(
+                    old and before.get("Rev. No.") != after.get("Rev. No.")
+                ),
+                processed=result["data"],
+                upload=result["upload"],
+                candidates=sorted(r.id for r in matches if r.package == p.id),
+                outside=any(r.package != p.id for r in matches),
+                checkVersions={
+                    str(r.id): r.revision for r in matches if r.package == p.id
+                },
+                matches=[
+                    dict(
+                        id=r.id,
+                        status=r.status,
+                        revision=r.revision,
+                        data=r.data,
+                        locked=r.identity.startswith("sample:"),
+                    )
+                    for r in matches
+                    if r.package == p.id
+                ],
+                choice=(choices or {}).get(line),
                 key=key,
                 before=before,
                 after=after,
@@ -120,10 +304,13 @@ def compare(s, p, kind, rows, mapping, statusField, transforms, mode):
                 else "Changed",
             )
         )
-    counts = Counter(x["key"] for x in output)
+    counts = Counter(x["group"] for x in output)
     for x in output:
-        if x["key"] and counts[x["key"]] > 1:
-            x["error"] = "Duplicate in workbook"
+        if x["group"] and counts[x["group"]] > 1:
+            if not policy:
+                x["error"] = "Duplicate in workbook"
+            elif x["error"] in ("", "Compare possible matches"):
+                x["error"] = "Duplicate provisional key"
     return output
 
 
@@ -137,6 +324,18 @@ def apply_row(s, u, p, b, x, materials, r):
     if not r:
         r = Record(package=p.id, kind=kind, identity=x["key"])
         s.add(r)
+    if kind == "weld":
+        from db import WeldContext
+
+        ctx = r.context or WeldContext(details={})
+        ctx.details = {
+            **{k: v for k, v in ctx.details.items() if k != "waiver"},
+            "file": b.name,
+            "sheet": b.settings["sheet"],
+            "line": x["line"],
+            "batch": b.id,
+        }
+        r.context = ctx
     r.data = x["after"]
     r.status = x["status"]
     r.submitted = bool(r.submitted or r.status in external)

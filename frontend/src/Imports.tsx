@@ -16,6 +16,8 @@ export default function Imports({
     [view, V] = useState<Obj>(),
     [kind, K] = useState("weld"),
     [mapping, A] = useState<Obj>({}),
+    [args, Args] = useState<Obj>({}),
+    [headers, Headers] = useState<Obj>({}),
     [transforms, T] = useState<Obj>({}),
     [mode, U] = useState("both"),
     [historical, D] = useState(""),
@@ -51,7 +53,7 @@ export default function Imports({
       if (step === 3)
         form.append(
           "options",
-          JSON.stringify({ kind, mapping, transforms, mode, historical }),
+          JSON.stringify({ kind, mapping, transforms, args, mode, historical }),
         );
       const res = await api(
         "import/" +
@@ -63,17 +65,27 @@ export default function Imports({
       );
       if (step === 1) {
         S(res.sheets[0]);
+        Headers(res.headers);
+        H(String(res.headers?.[res.sheets[0]] || 1));
         L(res.sheets);
       }
       if (step === 2) {
         V(res);
         T({});
+        Args({});
         D("");
         A(
           Object.fromEntries(
             cfg[kind].map((c) => [
               c.name,
-              res.names.includes(c.name) ? c.name : "",
+              res.names.includes(c.name)
+                ? c.name
+                : kind === "weld" &&
+                    res.names.includes(
+                      cfg.profiles["Weekly • Root and Cap"]?.[c.name],
+                    )
+                  ? cfg.profiles["Weekly • Root and Cap"][c.name]
+                  : "",
             ]),
           ),
         );
@@ -109,11 +121,13 @@ export default function Imports({
                 }}
               >
                 <option value="weld">Welds · Weekly or historical</option>
-                <option value="material">Material Master</option>
+                {!cfg.policy && (
+                  <option value="material">Package material</option>
+                )}
               </select>
               <input
                 type="file"
-                accept=".xlsx"
+                accept=".xlsx,.xlsm"
                 onChange={(e) => {
                   V(undefined);
                   L([]);
@@ -123,7 +137,8 @@ export default function Imports({
                 }}
               />
             </div>
-            {!cfg[kind].some((c) => c.key) ? (
+            {!(kind === "weld" && cfg.policy) &&
+            !cfg[kind].some((c) => c.key) ? (
               <div>
                 Define your fields and unique identifier in{" "}
                 <button className="link" onClick={() => go(6)}>
@@ -140,6 +155,7 @@ export default function Imports({
                       value={sheet}
                       onChange={(e) => {
                         S(e.target.value);
+                        H(String(headers[e.target.value] || 1));
                         V(undefined);
                       }}
                     >
@@ -169,12 +185,64 @@ export default function Imports({
               <>
                 <select
                   onChange={(e) => {
-                    if (e.target.value) A(cfg.profiles[e.target.value]);
+                    const name = e.target.value;
+                    if (!name) return;
+                    const profile = cfg.formats?.[name];
+                    if (
+                      profile &&
+                      (profile.kind !== kind ||
+                        profile.sheet !== sheet ||
+                        profile.header !== header ||
+                        JSON.stringify(view.names) !==
+                          JSON.stringify(profile.headers)) &&
+                      !confirm(
+                        "Source format changed. Load and check every mapping?",
+                      )
+                    ) {
+                      e.target.value = "";
+                      return;
+                    }
+                    A(cfg.profiles[name]);
+                    Args(profile?.args || {});
+                    T(profile?.transforms || {});
                   }}
                 >
                   <option value="">Load saved mapping</option>
                   <Options items={Object.keys(cfg.profiles)} />
                 </select>
+                {kind === "weld" && cfg.processing && (
+                  <article className="stack">
+                    <h3>Weekly source fields</h3>
+                    <p>
+                      Choose the headings for this file. Unmapped values remain
+                      available in the original batch.
+                    </p>
+                    <div className="formGrid">
+                      {Object.entries({
+                        "Pipe specification": cfg.processing.fields.spec,
+                        WPS: cfg.processing.checks?.wps || "WPS",
+                        "Incoming joint": cfg.processing.fields.joint,
+                        "Source ISO": cfg.policy.original,
+                        "From fitting": cfg.processing.fields.from,
+                        "To fitting": cfg.processing.fields.to,
+                      }).map(([label, k]: [string, string]) => (
+                        <label key={label}>
+                          {label}
+                          <select
+                            value={mapping[k] || ""}
+                            onChange={(e) => {
+                              A({ ...mapping, [k]: e.target.value });
+                              T({ ...transforms, [k]: "" });
+                            }}
+                          >
+                            <option value="">Unmapped</option>
+                            <Options items={view.names} />
+                          </select>
+                        </label>
+                      ))}
+                    </div>
+                  </article>
+                )}
                 <table>
                   <thead>
                     <tr>
@@ -199,6 +267,12 @@ export default function Imports({
                             }
                           >
                             <option value="">Unmapped</option>
+                            {mapping[c.name] &&
+                              !view.names.includes(mapping[c.name]) && (
+                                <option value={mapping[c.name]}>
+                                  Missing · {mapping[c.name]}
+                                </option>
+                              )}
                             <Options items={view.names} />
                           </select>
                         </td>
@@ -212,7 +286,73 @@ export default function Imports({
                             <option value="">Preserve</option>
                             <option value="trim">Trim</option>
                             <option value="upper">Uppercase</option>
+                            <Options
+                              items={[
+                                "fixed",
+                                "manual",
+                                "blank",
+                                "number",
+                                "date",
+                                "size",
+                                "expression",
+                                "lookup",
+                              ]}
+                            />
                           </select>
+                          {["manual", "fixed", "expression", "date"].includes(
+                            transforms[c.name],
+                          ) && (
+                            <input
+                              aria-label={"Argument for " + c.name}
+                              value={args[c.name] || ""}
+                              placeholder={
+                                transforms[c.name] === "date"
+                                  ? "%Y-%m-%d"
+                                  : transforms[c.name] === "expression"
+                                    ? 'FIELD("Root")'
+                                    : "Batch value"
+                              }
+                              onChange={(e) =>
+                                Args({ ...args, [c.name]: e.target.value })
+                              }
+                            />
+                          )}
+                          {transforms[c.name] === "lookup" &&
+                            ["Register", "Match field", "Return field"].map(
+                              (label, i) => {
+                                const parts = (args[c.name] || "").split("|");
+                                const sources = db.datasets.filter(
+                                  (d) => !d.scope || d.scope === p.id,
+                                );
+                                return (
+                                  <select
+                                    key={label}
+                                    aria-label={label}
+                                    value={parts[i] || ""}
+                                    onChange={(e) => {
+                                      if (!i) parts.length = 0;
+                                      parts[i] = e.target.value;
+                                      Args({
+                                        ...args,
+                                        [c.name]: parts.join("|"),
+                                      });
+                                    }}
+                                  >
+                                    <option value="">{label}</option>
+                                    {(i
+                                      ? sources.find(
+                                          (d) => String(d.id) === parts[0],
+                                        )?.fields || []
+                                      : sources
+                                    ).map((x) => (
+                                      <option key={x.id} value={x.id}>
+                                        {x.label || x.name}
+                                      </option>
+                                    ))}
+                                  </select>
+                                );
+                              },
+                            )}
                         </td>
                         <td>{view.rows[0]?.[1][mapping[c.name]]}</td>
                       </tr>
@@ -227,7 +367,8 @@ export default function Imports({
                   </select>
                   {kind === "weld" && (
                     <label>
-                      Historical workflow status
+                      Verified historical workflow only · never map the EIDA
+                      upload default
                       <select
                         value={historical}
                         onChange={(e) => D(e.target.value)}
@@ -250,6 +391,17 @@ export default function Imports({
                             api("config/" + p.id + "?version=" + p.version, {
                               ...cfg,
                               profiles: { ...cfg.profiles, [n]: mapping },
+                              formats: {
+                                ...cfg.formats,
+                                [n]: {
+                                  kind,
+                                  sheet,
+                                  header,
+                                  headers: view.names,
+                                  args,
+                                  transforms,
+                                },
+                              },
                             }),
                           );
                       }}
@@ -262,9 +414,11 @@ export default function Imports({
                   </B>
                 </div>
                 <p>
-                  Mapped blanks replace previous values if approved. Unmapped
-                  existing fields stay unchanged. Import one worksheet per
-                  batch.
+                  Manual and fixed values apply to this batch. Expressions use
+                  source headings with FIELD, IF, PART and CONCAT. Original
+                  columns stay in the batch. Mapped blanks replace previous
+                  values if approved. Unmapped existing fields stay unchanged.
+                  Import one worksheet per batch.
                 </p>
               </>
             )}
@@ -362,23 +516,119 @@ export default function Imports({
                       </td>
                       <td>
                         {badge(x.error || x.action)}
+                        {x.outside && (
+                          <p>
+                            Possible match in another package. Review Overall
+                            Master separately.
+                          </p>
+                        )}
+                        {x.matches?.map((m) => (
+                          <details key={m.id}>
+                            <summary>
+                              Weld #{m.id} · {m.status} · v{m.revision}
+                            </summary>
+                            {Object.keys(m.data)
+                              .filter((k) => m.data[k] !== x.after[k])
+                              .map((k) => (
+                                <div key={k}>
+                                  {k} · {m.data[k] || "—"} → {x.after[k] || "—"}
+                                </div>
+                              ))}
+                          </details>
+                        ))}
+                        {[
+                          "Duplicate provisional key",
+                          "Incomplete provisional key",
+                          "Compare possible matches",
+                        ].includes(x.error) &&
+                          me.permissions.includes("review") && (
+                            <select
+                              disabled={busy}
+                              aria-label="Resolve match"
+                              value=""
+                              onChange={(e) => {
+                                const target = e.target.value;
+                                if (target)
+                                  run(
+                                    async () =>
+                                      R(
+                                        await api(
+                                          "resolve/" +
+                                            batch.id +
+                                            "?line=" +
+                                            x.line +
+                                            "&target=" +
+                                            target,
+                                          {},
+                                        ),
+                                      ),
+                                    false,
+                                  );
+                              }}
+                            >
+                              <option value="">Choose for preview</option>
+                              <option value="0">Keep separate</option>
+                              {x.matches
+                                .filter((m) => !m.locked)
+                                .map((m) => (
+                                  <option key={m.id} value={m.id}>
+                                    Revise Weld #{m.id}
+                                  </option>
+                                ))}
+                            </select>
+                          )}
+                        {x.choice != null && (
+                          <p>
+                            {x.choice
+                              ? "Target Weld #" + x.choice
+                              : "Separate record"}
+                          </p>
+                        )}
+                        {x.revisionConflict && (
+                          <p>Drawing revision changed · verify identity</p>
+                        )}
+                        {x.drawing && (
+                          <p>
+                            ISO · {x.drawing.method} · {x.drawing.report.date}{" "}
+                            {x.drawing.report.scope}
+                          </p>
+                        )}
+                        {x.materialStatus && badge(x.materialStatus)}
                         {x.newlyComplete && <div>Newly completed</div>}
                       </td>
                       <td>
-                        {Object.keys(x.after).map((k) => (
-                          <div className="compare" key={k}>
-                            <span>{k}</span>
-                            <span>{x.before[k] ?? "—"}</span>
-                            <span>→</span>
-                            <b
-                              className={
-                                x.before[k] !== x.after[k] ? "changed" : ""
-                              }
-                            >
-                              {x.after[k] || "(blank)"}
-                            </b>
-                          </div>
-                        ))}
+                        <details>
+                          <summary>Source and EIDA preview</summary>
+                          <pre>
+                            {JSON.stringify(
+                              { original: x.raw, output: x.upload },
+                              null,
+                              2,
+                            )}
+                          </pre>
+                        </details>
+                        {Object.keys(x.after)
+                          .filter(
+                            (k) =>
+                              x.after[k] || x.before[k] || x.processed?.[k],
+                          )
+                          .map((k) => (
+                            <div className="compare" key={k}>
+                              <span>{k}</span>
+                              <span>{x.before[k] ?? "—"}</span>
+                              <span>→</span>
+                              <b
+                                className={
+                                  x.before[k] !== x.after[k] ? "changed" : ""
+                                }
+                              >
+                                {x.after[k] || "(blank)"}{" "}
+                                {x.processed &&
+                                  x.processed[k] !== x.after[k] &&
+                                  " · calculated " + x.processed[k]}
+                              </b>
+                            </div>
+                          ))}
                         <div className="compare">
                           <span>Status</span>
                           <span>{x.previous || "—"}</span>
@@ -412,7 +662,13 @@ export default function Imports({
                     )
                   )
                     run(async () => {
-                      await api("review/" + batch.id, selected);
+                      await api(
+                        "review/" +
+                          batch.id +
+                          "?version=" +
+                          (batch.version || 1),
+                        selected,
+                      );
                       R(undefined);
                       V(undefined);
                     });

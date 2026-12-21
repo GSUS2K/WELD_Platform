@@ -9,3 +9,15 @@ __pycache__/
 *.dump
 *.log
 
+*.xlsm
+*.xls
+*.csv
+*.sqlite*
+*.partial
+*.restore
+local-data/
+
+/build/
+/release/
+*.spec
+weld-package-defaults.json

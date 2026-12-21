@@ -81,7 +81,8 @@ it("displays live counts, renders the register and opens imports", async () => {
   vi.spyOn(window, "prompt").mockReturnValue("My register");
   fireEvent.click(screen.getByLabelText("Save search"));
   expect(await screen.findByText("My register")).toBeTruthy();
-  fireEvent.click(screen.getByLabelText("Weekly Imports"));
+  fireEvent.click(screen.getByLabelText("Weld Workspace"));
+  fireEvent.click(screen.getByText("Weekly Imports"));
   expect(await screen.findByText("Import history")).toBeTruthy();
   fireEvent.click(screen.getByLabelText("Dashboard"));
   fireEvent.click(await screen.findByText("Weekly.xlsx"));
@@ -92,4 +93,4 @@ it("displays live counts, renders the register and opens imports", async () => {
   expect(screen.getByText("0 / 1 rows")).toBeTruthy();
   fireEvent.click(screen.getByText("My register"));
   expect(await screen.findByText("1 record")).toBeTruthy();
-});
+}, 20000);

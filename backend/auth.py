@@ -4,9 +4,10 @@ import time
 
 from argon2 import PasswordHasher
 from argon2.exceptions import VerifyMismatchError
-from db import Login, Session, User
 from fastapi import HTTPException
 from pydantic import BaseModel, Field
+
+from db import Login, Session, User
 
 hasher = PasswordHasher()
 roles = {

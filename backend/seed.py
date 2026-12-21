@@ -1,9 +1,10 @@
 from db import Package, Project, Record
+from policy import install
 from register import log
 from rules import ColumnSpec, Config, identity, statuses
 
 
-def setup(s, u, demo):
+def setup(s, u, demo, processing=False):
     project = Project(name="Synthetic • North Terminal" if demo else "Local project")
     s.add(project)
     s.flush()
@@ -22,9 +23,24 @@ def setup(s, u, demo):
             ]
             cfg.completion = "Completed"
             cfg.match = [["Heat number", "Heat number"]]
-        p = Package(project=project.id, name=name, config=cfg.model_dump())
+        p = Package(
+            project=project.id,
+            name=name,
+            config=cfg.model_dump() if demo else install({}, name),
+        )
         s.add(p)
         s.flush()
+        if processing and not demo:
+            from db import Dataset
+            from processing import configure, provision
+
+            provision(s, p)
+            settings = configure(p.config, p.name)
+            settings["processing"]["checks"]["iso"] = (
+                s.query(Dataset).filter_by(kind="iso", scope=p.id).one().id
+            )
+            p.config = settings
+            s.flush()
         log(s, u, "Package created", p, after=p.config)
         if not demo:
             continue

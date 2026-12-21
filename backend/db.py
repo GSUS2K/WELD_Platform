@@ -1,4 +1,3 @@
-import os
 from datetime import datetime, timezone
 
 from sqlalchemy import (
@@ -13,9 +12,11 @@ from sqlalchemy import (
     create_engine,
     event,
 )
-from sqlalchemy.orm import declarative_base, sessionmaker
+from sqlalchemy.orm import declarative_base, relationship, sessionmaker
 
-engine = create_engine(os.getenv("DATABASE_URL", "sqlite:///weldauto.db"))
+from storage import location
+
+engine = create_engine(location())
 if engine.dialect.name == "sqlite":
 
     @event.listens_for(engine, "connect")
@@ -121,3 +122,54 @@ class Event(Base):
     package = Column(Integer, ForeignKey("packages.id"))
     record = Column(Integer, ForeignKey("records.id"), index=True)
     changes = required(JSON)
+
+
+class Dataset(Base):
+    __tablename__ = "datasets"
+    id = pk()
+    name = Column(String, nullable=False, unique=True)
+    kind = required(String)
+    fields = required(JSON)
+    scope = Column(Integer, ForeignKey("packages.id"))
+    details = required(JSON)
+    version = required(Integer)
+    __mapper_args__ = {"version_id_col": version}
+
+
+class Entry(Base):
+    __tablename__ = "entries"
+    id = pk()
+    dataset = ref("datasets")
+    identity = required(String)
+    data = required(JSON)
+    origin = required(JSON)
+    revision = required(Integer)
+    __mapper_args__ = {"version_id_col": revision}
+    __table_args__ = (UniqueConstraint("dataset", "identity"),)
+
+
+class WeldContext(Base):
+    __tablename__ = "weld_context"
+    record = Column(Integer, ForeignKey("records.id"), primary_key=True)
+    category = Column(String, default="", nullable=False)
+    material_from = Column(Integer, ForeignKey("entries.id"))
+    material_to = Column(Integer, ForeignKey("entries.id"))
+    iso = Column(Integer, ForeignKey("entries.id"))
+    details = required(JSON)
+    version = required(Integer)
+    __mapper_args__ = {"version_id_col": version}
+
+
+class Design(Base):
+    __tablename__ = "designs"
+    id = pk()
+    owner = ref("users")
+    kind = required(String)
+    name = required(String)
+    shared = required(Boolean)
+    body = required(JSON)
+    version = required(Integer)
+    __mapper_args__ = {"version_id_col": version}
+
+
+Record.context = relationship(WeldContext, uselist=False, lazy="selectin")

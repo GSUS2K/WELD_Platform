@@ -1,6 +1,16 @@
-import os
+from pathlib import Path
+import sys
 from typing import Annotated, Literal
 
+from fastapi import Depends, FastAPI, Form, Request, Response, UploadFile
+from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field, ValidationError
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import defer
+from sqlalchemy.orm.exc import StaleDataError
+
+from analytics import router
 from auth import (
     Credentials,
     access,
@@ -12,21 +22,19 @@ from auth import (
     roles,
     signin,
 )
+from catalog import catalog
 from db import Batch, Event, Export, Login, Package, Project, Record, Session, User
-from fastapi import Depends, FastAPI, Form, Request, Response, UploadFile
-from fastapi.responses import JSONResponse
-from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field, ValidationError
+from dispatch import permitted
+from policy import HEADINGS
+from processing import apply, configure, provision, sources
 from register import apply_row, compare, evaluate, image, log
 from rules import Config, identity, ordered, process, statuses
 from seed import setup
-from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import defer
-from sqlalchemy.orm.exc import StaleDataError
 from validation import assessment, revalidate
 from workbooks import read
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+app.include_router(router)
 DB = Annotated[Session, Depends(db, scope="function")]
 
 
@@ -63,11 +71,16 @@ def session(s: DB, request: Request):
 
 @app.post("/api/login")
 def login(
-    s: DB, c: Credentials, response: Response, first: bool = False, demo: bool = False
+    s: DB,
+    c: Credentials,
+    response: Response,
+    first: bool = False,
+    demo: bool = False,
+    processing: bool = False,
 ):
     if first:
         check(not s.query(User).first(), "Already initialized")
-        setup(s, create_user(s, c, True), demo)
+        setup(s, create_user(s, c, True), demo, processing)
     signin(s, c, response)
 
 
@@ -111,6 +124,7 @@ def state(s: DB, request: Request):
     users = {a.id: a for a in s.query(User)}
     return dict(
         projects=projects,
+        **catalog(s, u),
         packages=list(packages.values()),
         records=[
             evaluate(packages[r.package], r, materials[r.package]) for r in records
@@ -165,6 +179,8 @@ def create(s: DB, request: Request, c: Name):
     p = Package(project=c.project, name=c.name, config=cfg)
     s.add(p)
     s.flush()
+    if cfg.get("processing"):
+        provision(s, p)
     log(s, u, "Package created", p, after=cfg)
     return p.id
 
@@ -189,6 +205,56 @@ def validate(cfg):
         ),
         "Check matching fields",
     )
+    if cfg.get("processing"):
+        c = cfg["processing"]
+        v = c["checks"]
+        check(
+            {v["wps"], v["shop"], v["revision"]} <= fields
+            and set(v["formats"]) <= set(HEADINGS),
+            "Check reference and formatting fields",
+        )
+        check(
+            cfg.get("policy")
+            and set(c["fields"].values())
+            | {f for v in c["reports"].values() for f in [v["field"], *v["additional"]]}
+            <= fields,
+            "Check processing field references",
+        )
+    if cfg.get("policy"):
+        policy = cfg["policy"]
+        check(
+            [v[0] for v in cfg["eida"] if len(v) == 2] == HEADINGS,
+            "EIDA template headings and order must match the standard",
+        )
+        check(
+            set(policy["applicable"]) <= set(HEADINGS)
+            and set(policy["constants"]) <= set(HEADINGS),
+            "Unknown EIDA heading",
+        )
+        check(
+            set(
+                policy["identity"]
+                + [policy[k] for k in ("root", "cap", "date", "corrected", "original")]
+            )
+            <= fields,
+            "Unknown welding or identity field",
+        )
+        check(
+            len(
+                set(policy[k] for k in ("root", "cap", "date", "corrected", "original"))
+            )
+            == 5,
+            "Use separate source ISO, corrected ISO, welder and date fields",
+        )
+        check(
+            len(set(policy["identity"])) == len(policy["identity"]),
+            "Duplicate identity field",
+        )
+        check(
+            not set(policy["identity"])
+            & {r["target"] for r in cfg["rules"] if r["active"]},
+            "Use stored fields for matching",
+        )
     for r in ordered(cfg):
         check(
             not any(c["key"] and c["name"] == r["target"] for c in cfg["weld"]),
@@ -215,26 +281,66 @@ def config(s: DB, request: Request, id: int, version: int, c: Config):
     for kind in ["weld", "material"]:
         if s.query(Record).filter_by(package=id, kind=kind).first():
             check(
-                [x["name"] for x in cfg[kind] if x["key"]]
-                == [x["name"] for x in p.config[kind] if x["key"]]
+                (
+                    not any(x["key"] for x in p.config[kind])
+                    and not s.query(Record)
+                    .filter_by(package=id, kind=kind)
+                    .filter(~Record.identity.startswith("sample:"))
+                    .first()
+                    or [x["name"] for x in cfg[kind] if x["key"]]
+                    == [x["name"] for x in p.config[kind] if x["key"]]
+                )
                 and {x["name"] for x in p.config[kind]}
                 <= {x["name"] for x in cfg[kind]},
                 "Existing fields and identity must be preserved. Hide unused fields.",
             )
+    if cfg.get("processing"):
+        provision(s, p)
+    if cfg.get("processing"):
+        from catalog import require
+
+        v = cfg["processing"]["checks"]
+        for role in ["drawing", "iso"]:
+            if v[role]:
+                ds = require(s, u, v[role])
+                check(
+                    ds.kind == role
+                    and ds.scope in (None, p.id)
+                    and {v[role + "Source"], v[role + "Result"]}
+                    <= {f["id"] for f in ds.fields},
+                    "Check ISO and drawing source fields",
+                )
     previous = assessment(s, p)
     before = p.config
     p.config = cfg
+    s.info.pop("reference_cache", None)
     s.flush()
     revalidate(s, u, p, previous)
     log(s, u, "Configuration saved", p, before=before, after=cfg)
 
 
 @app.post("/api/test")
-def test_rule(s: DB, request: Request, c: Config, data: dict[str, str]):
-    current(s, request, "admin")
+def test_rule(
+    s: DB, request: Request, c: Config, data: dict[str, str], package_id: int = 0
+):
+    u = current(s, request, "admin")
     cfg = c.model_dump()
     validate(cfg)
-    return process(cfg, "weld", data)
+    result = process(cfg, "weld", data)
+    if cfg.get("processing"):
+        p = package(s, u, package_id)
+        apply(cfg, result, sources(s, p, cfg))
+    return result
+
+
+@app.get("/api/processing/{id}")
+def preview_defaults(s: DB, request: Request, id: int):
+    p = package(s, current(s, request, "admin"), id)
+    check(
+        p.config.get("policy") and p.name in ("F02B03", "F02B04"),
+        "Select a supported package",
+    )
+    return configure(p.config, p.name)
 
 
 class Options(BaseModel):
@@ -243,6 +349,7 @@ class Options(BaseModel):
     mapping: dict[str, str]
     transforms: dict[str, str] = {}
     historical: str = ""
+    args: dict[str, str] = {}
 
 
 @app.post("/api/import/{id}")
@@ -267,7 +374,20 @@ def upload(
         try:
             with ZipFile(BytesIO(raw)) as z:
                 check(sum(i.file_size for i in z.infolist()) < 100000000, "Too large")
-            return {"sheets": load_workbook(BytesIO(raw), read_only=True).sheetnames}
+            book = load_workbook(BytesIO(raw), read_only=True, keep_links=False)
+            guesses = {}
+            for ws in book.worksheets:
+                rows = ws.iter_rows(
+                    max_row=30, max_col=min(500, ws.max_column or 100), values_only=True
+                )
+                guesses[ws.title] = max(
+                    enumerate(rows, 1),
+                    key=lambda pair: len(
+                        {v for v in pair[1] if isinstance(v, str) and v.strip()}
+                    ),
+                    default=(1, None),
+                )[0]
+            return {"sheets": book.sheetnames, "headers": guesses}
         except Exception:
             check(False, "Choose a valid XLSX workbook under 20 MB")
     view = read(raw, sheet, header, not options)
@@ -281,9 +401,24 @@ def upload(
         all(not f or f in view["names"] for f in [*o.mapping.values(), o.historical]),
         "Check mapped headers",
     )
+    check(
+        not o.historical
+        or not p.config.get("policy")
+        or o.historical != o.mapping.get("Status"),
+        "Use a separate verified workflow field, not EIDA Status",
+    )
     check(not o.historical or o.kind == "weld", "Status applies only to welds")
     rows = compare(
-        s, p, o.kind, view["rows"], o.mapping, o.historical, o.transforms, o.mode
+        s,
+        p,
+        o.kind,
+        view["rows"],
+        o.mapping,
+        o.historical,
+        o.transforms,
+        o.mode,
+        o.args,
+        u,
     )
     check(rows, "No data rows")
     b = Batch(
@@ -297,7 +432,7 @@ def upload(
     s.add(b)
     s.flush()
     log(s, u, "Import staged", p, batch=b.id, name=b.name, count=len(rows))
-    return dict(id=b.id, rows=rows)
+    return dict(id=b.id, rows=rows, version=b.version)
 
 
 @app.get("/api/batch/{id}")
@@ -305,11 +440,61 @@ def get_batch(s: DB, request: Request, id: int):
     u = current(s, request)
     b = s.get(Batch, id)
     check(b and access(u, b.package), "Batch unavailable", 403)
-    return dict(id=id, rows=b.rows)
+    return dict(id=id, rows=b.rows, version=b.version)
+
+
+@app.post("/api/resolve/{id}")
+def resolve(s: DB, request: Request, id: int, line: int, target: int):
+    u = current(s, request, "review")
+    b = s.query(Batch).filter_by(id=id).with_for_update().first()
+    check(b and not b.closed, "Review already closed", 409)
+    p = package(s, u, b.package)
+    o = b.settings
+    check(
+        o["kind"] == "weld" and p.config.get("policy") and p.version == o["version"],
+        "Preview again",
+        409,
+    )
+    x = next((x for x in b.rows if x["line"] == line), None)
+    check(
+        x
+        and x["error"]
+        in (
+            "Compare possible matches",
+            "Incomplete provisional key",
+            "Duplicate provisional key",
+        ),
+        "Not a pending conflict",
+    )
+    check(not target or target in x["candidates"], "Select a listed record")
+    row = compare(
+        s,
+        p,
+        "weld",
+        [(line, x["raw"])],
+        o["mapping"],
+        o["historical"],
+        o["transforms"],
+        o["mode"],
+        o.get("args"),
+        u,
+        {line: target},
+    )[0]
+    check(not row["error"], row["error"] or "Cannot resolve")
+    check(
+        not target or all(a.get("choice") != target for a in b.rows),
+        "Another row already targets this weld",
+    )
+    b.rows = [row if a["line"] == line else a for a in b.rows]
+    log(s, u, "Import target selected", p, batch=id, line=line, target=target)
+    s.flush()
+    return dict(id=id, rows=b.rows, version=b.version)
 
 
 @app.post("/api/review/{id}")
-def review(s: DB, request: Request, id: int, lines: list[int]):
+def review(
+    s: DB, request: Request, id: int, lines: list[int], version: int | None = None
+):
     u = current(s, request, "review")
     b = s.query(Batch).filter_by(id=id).with_for_update().first()
     check(b and not b.closed, "Review already closed", 409)
@@ -319,6 +504,19 @@ def review(s: DB, request: Request, id: int, lines: list[int]):
         "Configuration changed. Preview again.",
         409,
     )
+    check(
+        b.version == (version or 1),
+        "Another reviewer changed the preview. Reopen this batch.",
+        409,
+    )
+    from register import match_index
+
+    idx = None
+    if lines and b.settings["kind"] == "weld" and p.config.get("policy"):
+        s.query(Package).filter_by(project=p.project).order_by(
+            Package.id
+        ).with_for_update().all()
+        idx = match_index(s, p, u)
     chosen = set(lines)
     check(chosen <= {x["line"] for x in b.rows if not x["error"]}, "Invalid selection")
     previous = assessment(s, p) if b.settings["kind"] == "material" else None
@@ -333,6 +531,34 @@ def review(s: DB, request: Request, id: int, lines: list[int]):
     }
     for x in b.rows:
         if x["line"] in chosen:
+            if idx is not None:
+                matches = idx.get(tuple(x.get("group") or []), [])
+                check(
+                    x.get("checkVersions", {})
+                    == {str(r.id): r.revision for r in matches if r.package == p.id}
+                    and sorted(r.id for r in matches if r.package == p.id)
+                    == x["candidates"]
+                    and any(r.package != p.id for r in matches) == x["outside"],
+                    "Matches changed. Preview again.",
+                    409,
+                )
+            if p.config.get("processing") and b.settings["kind"] == "weld":
+                from processing import enrich
+
+                prior = existing.get(x["key"])
+                context = image(prior)["context"] if prior else {}
+                now = enrich(
+                    p,
+                    process(p.config, "weld", x["after"], materials),
+                    {k: v for k, v in context.items() if k != "waiver"},
+                )
+                check(
+                    now["upload"] == x["upload"]
+                    and now["issues"] == x["issues"]
+                    and now["drawing"] == x.get("drawing"),
+                    "Reference results changed. Stage a fresh preview.",
+                    409,
+                )
             if x["status"] in (
                 "Approved",
                 "Validated",
@@ -391,8 +617,7 @@ def download(s: DB, request: Request, id: int, kind: Literal["export", "batch"])
     u = current(s, request, "export" if kind == "export" else "review")
     item = s.get(Export if kind == "export" else Batch, id)
     check(
-        item
-        and access(u, item.snapshot["package"] if kind == "export" else item.package),
+        item and (permitted(u, item) if kind == "export" else access(u, item.package)),
         "File unavailable",
         403,
     )
@@ -428,5 +653,10 @@ def add_material(s: DB, request: Request, id: int, data: dict[str, str]):
     return r.id
 
 
-if os.path.isdir("../frontend/dist"):
-    app.mount("/", StaticFiles(directory="../frontend/dist", html=True))
+assets = (
+    Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent))
+    / "frontend"
+    / "dist"
+)
+if assets.is_dir():
+    app.mount("/", StaticFiles(directory=assets, html=True))

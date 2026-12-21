@@ -173,10 +173,17 @@ export default function Access({ me, busy, run, msg }: Obj) {
             e.preventDefault();
             const f = new FormData(e.currentTarget);
             run(() =>
-              api("login?first=" + !!me.setup + "&demo=" + f.has("demo"), {
-                name: f.get("name"),
-                password: f.get("password"),
-              }),
+              api(
+                "login?first=" +
+                  !!me.setup +
+                  "&demo=" +
+                  f.has("demo") +
+                  (me.setup ? "&processing=true" : ""),
+                {
+                  name: f.get("name"),
+                  password: f.get("password"),
+                },
+              ),
             );
           }}
         >
